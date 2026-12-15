@@ -1,0 +1,17 @@
+# Local IDE files
+/.idea/
+*.iml
+/.gradle/
+/build/
+/out/
+/outputs/
+/.codex/
+.env
+.env.*
+!.env.example
+auth.json
+*.key
+*.pem
+*.pfx
+*.jks
+*.keystore

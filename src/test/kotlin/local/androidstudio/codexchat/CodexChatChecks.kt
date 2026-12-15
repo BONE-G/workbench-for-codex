@@ -1,0 +1,487 @@
+package local.androidstudio.codexchat
+
+import com.google.gson.JsonObject
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.StringSelection
+import java.awt.datatransfer.Transferable
+import java.awt.image.BufferedImage
+import java.io.File
+import java.io.StringWriter
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Locale
+import javax.imageio.ImageIO
+import javax.swing.JComponent
+import javax.swing.JTextArea
+import javax.swing.TransferHandler
+import javax.swing.text.html.HTML
+import javax.swing.text.html.HTMLEditorKit
+
+fun main(args: Array<String>) = runBlocking {
+    val staging = Path.of(args[0])
+    val source = Path.of(args[1])
+    val sandbox = staging.resolve("test-project")
+    Files.createDirectory(sandbox)
+    checkTurnSettings(sandbox)
+    checkTurnPreferences(sandbox)
+    checkWindowRestore()
+    checkLocalization()
+    checkReviewTurnIdentity()
+    checkApprovalReview()
+    checkAttachments()
+    checkHistoryMarkdown(sandbox)
+    checkMediaTransfer(staging)
+    checkPrivacy(staging, sandbox)
+    checkCommandTitles()
+    checkProtocol(source, sandbox)
+    checkRevert(sandbox.resolve("git"))
+    checkFileRestore(sandbox.resolve("file-restore"))
+    args.getOrNull(2)?.takeIf { it.isNotBlank() }?.let { checkRealCodex(Path.of(it), sandbox) }
+    Unit
+}
+
+private fun checkWindowRestore() {
+    val writes = mutableListOf<Boolean>()
+    val actions = mutableListOf<Boolean>()
+    fun reopenProject() = WorkbenchWindowState(writes.lastOrNull()) { writes.add(it) }
+    val upgrade = reopenProject()
+    upgrade.changed(false)
+    upgrade.restore(true, false) { actions.add(it) }
+    upgrade.changed(true)
+    upgrade.closing = true
+    upgrade.changed(false)
+    check(actions == listOf(true) && writes == listOf(true))
+
+    val restart = reopenProject()
+    restart.changed(false)
+    restart.restore(false, false) { actions.add(it) }
+    restart.restore(false, false) { error("Duplicate restore") }
+    check(actions == listOf(true, true) && writes == listOf(true))
+    restart.changed(false)
+    restart.changed(false)
+    check(writes == listOf(true, false))
+    reopenProject().restore(false, false) { error("Reopened a manually hidden window") }
+    reopenProject().restore(true, true) { actions.add(it) }
+    check(actions.last() == false)
+
+    val otherProject = WorkbenchWindowState(null) { check(!it) }
+    otherProject.restore(false, false) { error("Opened in a new project") }
+    WorkbenchWindowState(true) { error("Unexpected write") }.restore(true, true) { error("Already visible") }
+    val closing = WorkbenchWindowState(true) { error("Write during shutdown") }
+    closing.closing = true
+    closing.restore(false, false) { error("Opened during shutdown") }
+    println("Workbench window upgrade, restart, manual hide, project isolation and shutdown passed")
+}
+
+private fun checkTurnPreferences(project: Path) {
+    val saved = mutableMapOf<String, String>()
+    check(loadTurnOptions(null, saved::get) == TurnOptions(ChatMode.AGENT, AccessMode.WORKSPACE))
+    saved["local.codexChat.mode"] = "CHAT"
+    saved["local.codexChat.model"] = "chosen-model"
+    saved["local.codexChat.effort"] = "high"
+    saved["local.codexChat.tier"] = "priority"
+    saved["local.codexChat.access"] = "FULL_ACCESS"
+    check(loadTurnOptions(null, saved::get).access == AccessMode.WORKSPACE)
+    for (access in AccessMode.entries) {
+        val restored = loadTurnOptions(access.name, saved::get)
+        check(restored.access == access && restored.effectiveAccess == AccessMode.READ_ONLY)
+        check(restored.copy(mode = ChatMode.PLAN).effectiveAccess == AccessMode.READ_ONLY)
+    }
+    saved["local.codexChat.mode"] = "AGENT"
+    val options = loadTurnOptions("AUTO_REVIEW", saved::get)
+    val params = options.turnParams("t", project.toString(), composeInput("test", emptyList()), "history-model", "low")
+    check(params.str("approvalsReviewer") == "auto_review" && params.str("approvalPolicy") == "on-request")
+    check(params.str("model") == "chosen-model" && params.str("effort") == "high")
+    check(params.str("serviceTierForTurn") == "priority")
+    val limited = json("supportedReasoningEfforts" to emptyList<String>())
+    check(options.forModel(limited) == options.copy(effort = "", serviceTier = "default"))
+    val capable = json("supportedReasoningEfforts" to listOf(json("reasoningEffort" to "high")),
+        "serviceTiers" to listOf(json("id" to "fast", "name" to "Fast")))
+    check(loadTurnOptions("AUTO_REVIEW", saved::get).forModel(capable) == options.copy(serviceTier = "fast"))
+    check(options.copy(serviceTier = "unknown").forModel(capable).serviceTier == "default")
+    saved["local.codexChat.tier"] = "default"
+    saved["local.codexChat.mode"] = "obsolete"
+    val fallback = loadTurnOptions("obsolete", saved::get)
+    check(fallback.forModel(capable).serviceTier == "default" && fallback.mode == ChatMode.AGENT && fallback.access == AccessMode.WORKSPACE)
+    println("Project preferences, local access choice, read-only tasks and overriding historical defaults passed")
+}
+
+private suspend fun checkHistoryMarkdown(workspace: Path) {
+    val report = Files.writeString(workspace.resolve("横屏 report.txt"), "ok")
+    val path = report.toString().replace('\\', '/')
+    val source = """
+        已完成 **横竖屏切换** 检查。
+
+        - **热启动** 通过
+        - **冷启动** 通过
+
+        1. [测试记录](<$path>)
+        2. [结果](<D:/Example/detail.png>)
+
+        ![远程图片](https://example.invalid/image.png)
+    """.trimIndent() + "\n\n```kotlin\nval ok = true\n```"
+    val renderer = WorkbenchMarkdown()
+    try {
+        val rendered = checkNotNull(withTimeout(10000) { renderer.render(source) })
+        val doc = rendered.document
+        val text = doc.getText(0, doc.length)
+        check("横竖屏切换" in text && "**" !in text && "[测试记录]" !in text && "detail.png" !in text) { text }
+        val out = StringWriter()
+        HTMLEditorKit().write(out, doc, 0, doc.length)
+        val html = out.toString()
+        check(("<strong>" in html || "<b>" in html) && "<ul>" in html && "<ol>" in html && "<img" !in html) { html }
+        val links = doc.getIterator(HTML.Tag.A)
+        check(links.isValid) { html }
+        val href = links.attributes.getAttribute(HTML.Attribute.HREF).toString()
+        check(projectFileLink(workspace.toString(), href) == report.toRealPath()) { href }
+        links.next()
+        check(links.isValid && links.attributes.getAttribute(HTML.Attribute.HREF).toString().endsWith("/D:/Example/detail.png")) { html }
+        check(rendered.snippet?.trim() == "val ok = true")
+        val outside = Files.writeString(workspace.parent.resolve("outside.txt"), "outside")
+        check(projectFileLink(workspace.toString(), outside.toUri().toString()) == null)
+        check(projectFileLink(workspace.toString(), "file://server/share/test.txt") == null)
+        check(projectFileLink(workspace.toString(), "file:////server/share/test.txt") == null)
+        check(projectFileLink(workspace.toString(), "https://example.invalid") == null)
+    } finally {
+        renderer.dispose()
+    }
+    println("History Markdown, Chinese lists, code blocks and project-only links passed")
+}
+
+private fun checkPrivacy(staging: Path, workspace: Path) {
+    check(isSensitiveCodexPath("cfg/.env.production"))
+    check(isSensitiveCodexPath("signing/RELEASE.JKS"))
+    check(!isSensitiveCodexPath("cfg/.env.example"))
+    check(!isSensitiveCodexPath("src/Keys.kt"))
+    check(containsLikelyCredential("+password = \"synthetic-test-fixture-value\""))
+    check(!containsLikelyCredential("password = getPassword()"))
+
+    val local = workspace.resolve("dir/Example.kt").toString()
+    val prompt = composeInput("review", listOf(Attachment("Example.kt", local, selection = "val safe = true")), workspace)
+    val payload = prompt.toString()
+    check("dir/Example.kt" in payload)
+    check(workspace.toString().replace('\\', '/') !in payload)
+    check(readSentUserInput(prompt).attachments.single().path == "./dir/Example.kt")
+
+    val screenshots = Files.createDirectory(staging.resolve("privacy-screenshots"))
+    val old = Files.writeString(screenshots.resolve("screenshot-old.png"), "old")
+    val recent = Files.writeString(screenshots.resolve("screenshot-recent.png"), "recent")
+    val other = Files.writeString(screenshots.resolve("other.png"), "untouched")
+    val cutoff = System.currentTimeMillis() - 10_000
+    Files.setLastModifiedTime(old, java.nio.file.attribute.FileTime.fromMillis(cutoff - 1_000))
+    Files.setLastModifiedTime(other, java.nio.file.attribute.FileTime.fromMillis(cutoff - 1_000))
+    check(clearPreviousClipboardImages(screenshots, cutoff) == 1)
+    check(!Files.exists(old) && Files.exists(recent) && Files.exists(other))
+    println("Credential screening, relative model context, transcript attachments and screenshot cleanup passed")
+}
+
+private fun checkCommandTitles() {
+    val shell = "\"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -Command "
+    check(shortCommand(shell + "\"Get-Content -LiteralPath app.kt\"") == "Get-Content -LiteralPath app.kt")
+    check(shortCommand("cmd.exe /c \"git status --short\"") == "git status --short")
+    check(shortCommand("git log -1\nsecond line") == "git log -1")
+    check(shortCommand("echo " + "a".repeat(256)).endsWith("…"))
+    println("Terminal titles hide shell wrappers and preserve full commands for expanded output")
+}
+
+private fun checkTurnSettings(project: Path) {
+    val input = composeInput("test", emptyList())
+    val readOnly = TurnOptions(ChatMode.CHAT, AccessMode.FULL_ACCESS).turnParams("t", project.toString(), input, "m", "medium")
+    check(readOnly.obj("sandboxPolicy").str("type") == "readOnly")
+    check(readOnly.str("approvalPolicy") == "never")
+    val auto = TurnOptions(ChatMode.AGENT, AccessMode.AUTO_REVIEW).turnParams("t", project.toString(), input, "m", "low")
+    check(auto.obj("sandboxPolicy").str("type") == "workspaceWrite")
+    check(auto.obj("sandboxPolicy").arr("writableRoots").first().asString == project.toString())
+    check(auto.str("approvalPolicy") == "on-request" && auto.str("approvalsReviewer") == "auto_review")
+    val plan = TurnOptions(ChatMode.PLAN, AccessMode.WORKSPACE).turnParams("t", project.toString(), input, "m", "high")
+    check(plan.obj("collaborationMode").str("mode") == "plan")
+    check(plan.obj("collaborationMode").obj("settings").str("reasoning_effort") == "high")
+    val model = json("serviceTiers" to listOf(json("id" to "priority", "name" to "Fast")))
+    check(fastTier(model) == "priority" && fastTier(JsonObject()) == null)
+    val fast = TurnOptions(ChatMode.CHAT, AccessMode.READ_ONLY, effort = "medium", serviceTier = "priority")
+        .turnParams("t", project.toString(), input, "m", "max")
+    check(fast.str("serviceTierForTurn") == "priority" && !fast.has("serviceTier"))
+    check(fast.str("effort") == "medium")
+    val standard = TurnOptions(ChatMode.CHAT, AccessMode.READ_ONLY, model = "different", serviceTier = "default")
+        .turnParams("t", project.toString(), input, "m", "max")
+    check(standard.str("serviceTierForTurn") == "default" && !standard.has("effort"))
+    val executable = project.resolve("codex.exe")
+    check(CodexClient.appServerCommand(executable, windows = true) ==
+        listOf(executable.toString(), "-c", "features.prefer_mxc=true", "app-server"))
+    check(CodexClient.appServerCommand(executable, windows = false) == listOf(executable.toString(), "app-server"))
+    println("Turn modes and sandbox policies passed")
+}
+
+private fun checkLocalization() {
+    check(workbenchMessage(Locale.ENGLISH, "发送") == "Send")
+    check(workbenchMessage(Locale.CHINA, "发送") == "发送")
+    check(workbenchMessage(Locale.JAPAN, "恢复…") == "Restore…")
+    check(workbenchMessage(Locale.ENGLISH, "附件 {0}", 3) == "Attachments 3")
+    check(workbenchMessage(Locale.CHINA, "已选 {0}/{1} 个差异块", 1, 2) == "已选 1/2 个差异块")
+    check(WorkbenchLanguage.fromId(null) == WorkbenchLanguage.STUDIO)
+    check(WorkbenchLanguage.fromId("zh-CN").locale == Locale.SIMPLIFIED_CHINESE)
+    check(WorkbenchLanguage.fromId("en").locale == Locale.ENGLISH)
+    check(workbenchMessage(Locale.ENGLISH, "跟随 Android Studio") == "Follow Android Studio")
+    println("English and Chinese resource strings, formatting, and fallback passed")
+}
+
+private fun checkReviewTurnIdentity() {
+    val review = TurnReference()
+    val accepted = json("id" to "review-response", "status" to "inProgress")
+    val interrupted = json("id" to "review-response", "status" to "interrupted")
+    review.requestSent()
+    review.acknowledged(accepted)
+    check(review.started("review-event"))
+    check(review.activeId == "review-event")
+    check(!review.isCurrentCompletion(json("id" to "unrelated", "status" to "completed")))
+    check(review.isCurrentCompletion(interrupted))
+    review.finish()
+    check(review.activeId == null)
+    check(!review.started("review-event"))
+    check(!review.started("review-response"))
+    check(!review.isCurrentCompletion(interrupted))
+    review.requestSent()
+    check(review.started("normal-turn"))
+    review.acknowledged(json("id" to "normal-turn", "status" to "inProgress"))
+    check(review.isCurrentCompletion(json("id" to "normal-turn", "status" to "completed")))
+
+    val outOfOrder = TurnReference()
+    outOfOrder.requestSent()
+    check(outOfOrder.started("review-event"))
+    check(!outOfOrder.isCurrentCompletion(interrupted))
+    check(outOfOrder.acknowledged(accepted) == interrupted)
+    check(outOfOrder.isCurrentCompletion(interrupted))
+    outOfOrder.finish()
+    check(outOfOrder.activeId == null)
+    println("Review response/event IDs, earlier terminal notification, and a subsequent turn passed")
+}
+
+private fun checkApprovalReview() {
+    val review = json("reviewId" to "review-1", "action" to json("command" to "cmd /d /c echo example"),
+        "review" to json("status" to "inProgress"))
+    val started = checkNotNull(ApprovalResponses.reviewEntry(review))
+    check(!started.done && started.title == ui("自动审批 · 审核中"))
+    review.add("review", json("status" to "approved", "rationale" to "Local check"))
+    val completed = checkNotNull(ApprovalResponses.reviewEntry(review))
+    check(completed.id == started.id && completed.done && completed.title == ui("自动审批 · 已允许"))
+    check(completed.text.endsWith("Local check"))
+    println("Automatic approval review status passed")
+}
+
+private fun checkAttachments() {
+    val inputs = composeInput("解释变更", listOf(
+        Attachment("Main.kt", "C:/test/Main.kt", selection = "未保存的选中文本", lines = "2–4"),
+        Attachment("error.png", "C:/test/error.png", image = true),
+        Attachment("voice.wav", "C:/test/voice.wav", audio = true),
+        Attachment("audit", "C:/test/.agents/skills/audit/SKILL.md", skill = true),
+    ))
+    val items = inputs.objects()
+    check(items[0].str("text").contains("Main.kt（行 2–4）"))
+    check(items[0].str("text").contains("未保存的选中文本"))
+    check(items[1].str("type") == "localImage")
+    check(items[2].str("type") == "localAudio" && items[2].str("path") == "C:/test/voice.wav")
+    check(items[3].str("type") == "skill")
+    val restored = readSentUserInput(inputs)
+    check(restored.text == "解释变更")
+    check(restored.attachments.map { it.label } == listOf("Main.kt", "error.png", "voice.wav", "audit"))
+    check(restored.attachments.first().lines == "2–4")
+    check(restored.attachments[1].image && restored.attachments[2].audio && restored.attachments[3].skill)
+    val literal = "解释这段文本\n\n[IDE 附件]\n- C:/test/example.txt"
+    check(readSentUserInput(composeInput(literal, listOf(Attachment("A.kt", "C:/test/A.kt")))).text == literal)
+    val legacy = readSentUserInput(com.google.gson.JsonArray().apply {
+        add(json("type" to "text", "text" to ("早期消息\n\n[IDE 附件]\n- C:/test/A.kt（行 2–4）" +
+            "\n<editor-text>\n- C:/not-an-attachment.txt\n</editor-text>\n- C:/test/B.kt")))
+        add(json("type" to "image", "url" to "https://example.invalid/image.png"))
+    })
+    check(legacy.text == "早期消息" && legacy.attachments.map { it.label } == listOf("A.kt", "B.kt", ui("图片附件")))
+    println("Text, selection, image, audio and skill attachment inputs and transcript restoration passed")
+}
+
+private fun checkMediaTransfer(staging: Path) {
+    val editor = JTextArea()
+    val pixels = BufferedImage(3, 2, BufferedImage.TYPE_INT_ARGB).apply { setRGB(2, 1, 0x6B3B5FC9) }
+    val files = listOf(staging.resolve("media-fixture.png").toFile(), staging.resolve("voice.wav").toFile())
+    var image: Attachment? = null
+    var dropped = emptyList<File>()
+    val handler = MediaTransferHandler(object : TransferHandler() {
+        override fun importData(component: JComponent, data: Transferable): Boolean {
+            editor.replaceSelection(data.getTransferData(DataFlavor.stringFlavor) as String)
+            return true
+        }
+    }, { dropped = it }, { image = saveClipboardImage(it, staging.resolve("clipboard")) })
+    fun transfer(flavor: DataFlavor, value: Any) = object : Transferable {
+        override fun getTransferDataFlavors(): Array<DataFlavor> = arrayOf(flavor)
+        override fun isDataFlavorSupported(requested: DataFlavor) = requested == flavor
+        override fun getTransferData(requested: DataFlavor): Any = value
+    }
+    val screenshot = transfer(DataFlavor.imageFlavor, pixels)
+    val support = TransferHandler.TransferSupport(editor, screenshot)
+    check(handler.canImport(support) && handler.importData(support))
+    val saved = checkNotNull(image)
+    val savedFile = Path.of(saved.path)
+    val decoded = ImageIO.read(savedFile.toFile())
+    check(saved.image && saved.clipboardCopy && decoded.width == 3 && decoded.height == 2 && decoded.getRGB(2, 1) == 0x6B3B5FC9)
+    Files.copy(savedFile, staging.resolve("media-fixture.png"))
+    discardClipboardCopy(saved.copy(clipboardCopy = false))
+    check(Files.isRegularFile(savedFile))
+    discardClipboardCopy(saved)
+    check(!Files.exists(savedFile))
+    check(handler.importData(editor, transfer(DataFlavor.javaFileListFlavor, files)) && dropped == files)
+    check(handler.importData(editor, StringSelection("Plain text paste")) && editor.text == "Plain text paste")
+    println("Clipboard PNG pixels, file transfer, plain text paste and draft cleanup passed")
+}
+
+private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000) {
+    val server = source.resolve("src/test/resources/fake-codex.mjs")
+    CodexClient.connect(listOf("node", server.toString()), cwd).use { client ->
+        val thread = client.request("thread/start").obj("thread").str("id")
+        check(thread == "fixture-thread")
+        val first = client.request("turn/start", json("threadId" to thread, "input" to composeInput("first", emptyList())))
+        val turn = first.obj("turn").str("id")
+        check(client.events.receive().method == "turn/started")
+        check(runCatching { client.request("turn/steer", json("threadId" to thread, "expectedTurnId" to "wrong")) }
+            .exceptionOrNull() is CodexRpcException)
+        val steer = client.request("turn/steer", json("threadId" to thread, "expectedTurnId" to turn,
+            "input" to composeInput("same-turn instruction", emptyList())))
+        check(steer.str("turnId") == turn)
+        val delta = client.events.receive()
+        check(delta.method == "item/agentMessage/delta" && delta.params.str("delta") == "same-turn instruction")
+        val approval = client.events.receive()
+        check(approval.id?.asString == "gate")
+        val buttons = ApprovalResponses.choices(approval)
+        check(buttons.map { it.response.str("decision") } == listOf("acceptForSession", "decline"))
+        client.respond(checkNotNull(approval.id), buttons.first().response)
+        check(client.events.receive().method == "serverRequest/resolved")
+        client.request("turn/interrupt", json("threadId" to thread, "turnId" to turn))
+        check(client.events.receive().params.obj("turn").str("status") == "interrupted")
+    }
+    println("Ordered stdio events, same-turn steering, invalid turn, scoped approval and interrupt passed")
+}
+
+private fun checkRevert(directory: Path) {
+    Files.createDirectory(directory)
+    fun git(vararg args: String): String {
+        val process = ProcessBuilder(listOf("git", "-C", directory.toString()) + args).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        check(process.waitFor() == 0) { output }
+        return output
+    }
+    git("init", "-q")
+    git("config", "user.name", "Codex Chat Test")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "core.autocrlf", "false")
+    val edited = directory.resolve("edited.txt")
+    val unrelated = directory.resolve("unrelated.txt")
+    Files.writeString(edited, "before\n")
+    Files.writeString(unrelated, "base\n")
+    git("add", ".")
+    git("commit", "-qm", "baseline")
+    Files.writeString(edited, "after\n")
+    val patch = git("diff", "--", "edited.txt")
+    val edit = ChangedFile(edited.toString(), "update", LineChanges(5, 4))
+    val summary = summarizeChanges(listOf(edit, edit), patch, directory)
+    check(summary.canReverse && summary.files.single() == edit.copy(counts = LineChanges(1, 1))) { summary }
+    val incomplete = summarizeChanges(listOf(edit, ChangedFile(unrelated.toString(), "update")), patch, directory)
+    check(!incomplete.canReverse && incomplete.files.size == 2)
+    check(summarizeChanges(listOf(edit, edit), null, directory).files.single().counts == null)
+    val fileChange = json("type" to "fileChange", "status" to "completed", "changes" to listOf(
+        json("path" to "edited.txt", "kind" to json("type" to "update"), "diff" to patch),
+    ))
+    check(readChangedFiles(fileChange).single().counts == LineChanges(1, 1))
+    Files.writeString(unrelated, "user work\n")
+    Files.writeString(edited, "later user work\n")
+    check(runCatching { applyReversePatch(directory, patch) }.isFailure)
+    check(Files.readString(edited) == "later user work\n")
+    Files.writeString(edited, "after\n")
+    applyReversePatch(directory, patch)
+    check(Files.readString(edited) == "before\n")
+    check(Files.readString(unrelated) == "user work\n")
+    println("Turn change summaries, patch coverage, rollback and dirty-workspace protection passed")
+}
+
+private fun checkFileRestore(directory: Path) {
+    Files.createDirectory(directory)
+    fun git(vararg args: String): String {
+        val process = ProcessBuilder(listOf("git", "-C", directory.toString()) + args).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        check(process.waitFor() == 0) { output }
+        return output
+    }
+    git("init", "-q")
+    git("config", "core.autocrlf", "false")
+    git("config", "user.name", "Codex Workbench Test")
+    git("config", "user.email", "test@example.invalid")
+    val main = directory.resolve("两处 changes.txt")
+    val side = directory.resolve("side.txt")
+    val base = (1..60).joinToString("\n", postfix = "\n") { "line $it" }
+    Files.writeString(main, base)
+    Files.writeString(side, "original\n")
+    git("add", ".")
+    git("commit", "-qm", "baseline")
+    Files.writeString(main, base.replace("line 8\n", "first edit\n").replace("line 49\n", "second edit\n"))
+    Files.writeString(side, "separate working change\n")
+    val patches = splitRestorePatch(git("diff"))
+    val file = patches.single { it.path == main.fileName.toString() }
+    check(file.canSelectHunks && file.hunks.size == 2) { file.path + ": " + file.hunks.size }
+    val first = file.hunks.first()
+    val (old, after) = first.preview()
+    check(old.contains("line 8") && after.contains("first edit"))
+    val history = checkNotNull(restoreFromHistory(ChangedFile(main.toString(), "update",
+        diff = file.hunks.joinToString("") { it.text }), directory))
+    check(history.path == file.path && history.hunks.size == 2)
+    val steps = file.hunks.map { hunk ->
+        checkNotNull(restoreFromHistory(ChangedFile(main.toString(), "update", diff = hunk.text), directory))
+    }
+    val merged = compareHistoricalEdits(directory, steps)
+    check(merged.canSelectHunks && merged.hunks.size == 2) { merged.text().take(1600) }
+    check(Files.readString(main).contains("first edit") && Files.readString(main).contains("second edit"))
+    Files.writeString(main, Files.readString(main).replace("first edit", "user changed this hunk"))
+    check(runCatching { applyReversePatch(directory, file.text(setOf(first.id))) }.isFailure)
+    check(Files.readString(main).contains("user changed this hunk"))
+    Files.writeString(main, Files.readString(main).replace("user changed this hunk", "first edit"))
+    applyReversePatch(directory, merged.text(setOf(first.id)))
+    check(Files.readString(main) == base.replace("line 49\n", "second edit\n"))
+    check(Files.readString(side) == "separate working change\n")
+    applyReversePatch(directory, file.text(setOf(file.hunks.last().id)))
+    check(Files.readString(main) == base)
+    check(Files.readString(side) == "separate working change\n")
+    val added = directory.resolve("added.txt")
+    Files.writeString(added, "new file\n")
+    val addedPatch = git("diff", "HEAD", "--", "added.txt")
+    check(addedPatch.isEmpty())
+    git("add", "--intent-to-add", "added.txt")
+    val add = splitRestorePatch(git("diff", "HEAD", "--", "added.txt")).single()
+    check(!add.canSelectHunks && add.path == added.fileName.toString())
+    val olderAdd = checkNotNull(restoreFromHistory(ChangedFile(added.toString(), "add", diff = "first version\nline two\n"), directory))
+    Files.writeString(added, "second version\nline two\n")
+    val update = checkNotNull(restoreFromHistory(ChangedFile(added.toString(), "update",
+        diff = "@@ -1,2 +1,2 @@\n-first version\n+second version\n line two\n"), directory))
+    val addedMerged = compareHistoricalEdits(directory, listOf(olderAdd, update))
+    check(!addedMerged.canSelectHunks && Files.readString(added).contains("second version"))
+    applyReversePatch(directory, addedMerged.text())
+    check(!Files.exists(added) && Files.readString(side) == "separate working change\n")
+    println("File and hunk restore preserves other changes and rejects stale hunks")
+}
+
+private suspend fun checkRealCodex(executable: Path, cwd: Path) = withTimeout(25_000) {
+    val profile = cwd.resolve("isolated-codex-profile")
+    Files.createDirectory(profile)
+    CodexClient.connect(CodexClient.appServerCommand(executable), cwd,
+        mapOf("CODEX_HOME" to profile.toString())).use { client ->
+        check(client.request("account/read", json("refreshToken" to false)).has("requiresOpenaiAuth"))
+        val params = TurnOptions(ChatMode.CHAT, AccessMode.READ_ONLY).threadParams(cwd.toString())
+        params.addProperty("ephemeral", true)
+        val started = client.request("thread/start", params)
+        val thread = started.obj("thread")
+        check(thread.str("id").isNotBlank())
+        check(thread.flag("ephemeral"))
+        val result = runCatching {
+            client.request("turn/steer", json("threadId" to thread.str("id"), "expectedTurnId" to "missing",
+                "input" to composeInput("not sent", emptyList())))
+        }
+        check(result.exceptionOrNull() is CodexRpcException)
+    }
+    println("Installed Codex app-server handshake, isolated thread and idle-steer rejection passed")
+}

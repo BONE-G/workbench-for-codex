@@ -1,0 +1,76 @@
+# Workbench for Codex
+
+An independent, open-source tool window for running Codex in Android Studio. Attach files, steer a running task, queue follow-ups, review or restore changes, and draft Git commit messages. The interface supports English and Simplified Chinese.
+
+Install a compatible Codex CLI separately and sign in to your provider. The plugin uses the local app-server, and your provider may charge for model usage. The plugin asks for project permission before connecting. Inline completion is off by default. Read the [privacy notice](PRIVACY.md) before sharing code.
+
+To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The script uses its bundled Java runtime and Kotlin compiler. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
+
+## Codex 工作台
+
+在 Android Studio 里用 Codex 编码、规划和审阅改动。工作台通过本机 Codex app-server 连接你的 Codex 账号，也支持添加编辑器上下文、在运行中补充消息和处理审批。
+
+## 安装
+
+1. 在 Android Studio 打开 **Settings → Plugins**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.5.3.zip**。
+3. 重启 Studio，打开右侧 **Codex 工作台**。
+
+工作台按项目记住窗口的打开状态。关闭项目或退出 Studio 时，保持工作台打开，下次进入该项目就会自动显示并按原有授权恢复最近的对话。手动收起工作台后，下次保持收起。窗口的位置、大小和停靠方式仍由 Studio 管理。
+
+插件从 PATH 或 Studio 已下载的 ACP 代理中查找 Codex。也可以在 **Settings → Tools → Codex 工作台** 指定 Codex 可执行文件。已有 Codex 登录由 CLI 读取。需要登录时，在聊天的 **⋯** 菜单选择 **使用 ChatGPT 登录**，在浏览器中完成登录。
+
+使用前请阅读[隐私说明](PRIVACY.md)。插件免费，模型服务可能按提供方的规则收费。
+
+构建和验证使用 Android Studio 2026.2.3，构建号 262.10968.63.2623.17021952。插件声明支持 262 平台。
+
+## 任务操作
+
+点击 **新任务** 后，可以直接选择修改当前文件、制定计划、解释当前文件或审阅 Git 改动。输入框提示会随任务模式更新。
+
+| 操作 | 用法 |
+| --- | --- |
+| 发起请求 | 空闲时按 Enter，聊天区马上显示消息和发送状态。Shift+Enter 换行。 |
+| 运行中插入消息 | 编码轮次运行时可点击 **插入本轮** 或按 Ctrl+Enter。专用代码审阅和手动压缩期间可排队。 |
+| 运行中排队 | Enter 加入队列，上一轮结束后按顺序发送。可以在队列里直接点 **插入本轮**，也可编辑或移除。Codex 确认插入后才会从队列移除这条消息。主动停止时，待发队列会暂停，空闲时新写的消息仍可直接发送。 |
+| 添加当前文件 | 点 **当前文件**，或输入 `@current` 后选择。 |
+| 添加其他上下文 | 点输入框内的 **＋**，搜索文件名或路径，也可以直接选最近文件。菜单提供文件和目录、技能、图片、当前选区，以及文件和目录页里的 Git 改动。支持方向键和 Enter。`@` 和 `@git` 也可从输入框快速引用文件。 |
+| 图文和音频输入 | 在输入框按 `Ctrl+V` 粘贴截图，或把本地文件拖到输入区。也可通过 **＋** 选择图片和音频。选中支持音频的模型后，可将本地音频与文字、图片一起发送。 |
+| 查看文件状态 | 最近文件、搜索结果和已添加的标签显示 Git 状态，例如 `M` 已修改、`A` 已添加、`?` 未跟踪。 |
+| 回看附件 | 单击已发送消息下方的 **附件** 展开文件、图片和技能清单。 |
+| 撰写长任务 | 点击输入框右上角的展开按钮，扩大输入区域。 |
+| 审批 | **手动审批**在输入框上方显示待处理请求。**自动审批**在聊天中显示审核结果。默认是工作区权限和手动审批。 |
+| 停止 | 点击 **停止**。可以继续发送未发出的队列消息，也可以先编辑。 |
+
+问答和计划默认为只读。编码模式支持工作区、自动审批、只读和完整访问。输入框下方显示模型和推理强度，可切换下一轮的选项。支持 Fast 的模型提供独立开关。打开 **Settings → Tools → Codex 工作台 → 语言**，可选跟随 Studio、简体中文或 English，点击 **应用** 立即刷新界面。连续的终端命令合并为一条可展开记录，选中其中一条命令可查看完整命令和运行输出。编辑器选区和未保存内容会随附件发送。
+
+工作台按项目记住在菜单中选择的任务模式、审批方式、模型、推理强度和 Fast 开关。切到暂不支持某项能力的模型时，原偏好会保留。审批方式只保存在本机 IDE，确认过的完整访问在该项目下次打开时仍有效，可随时改回手动审批。单次命令的批准不会变成长期授权。
+
+在 Windows 上，插件为自己启动的 Codex 优先启用系统支持的 MXC 沙箱。Codex 继续应用现有的工作区权限和审批策略。
+
+## 其他入口
+
+- **历史**读取当前项目的 Codex 任务。回复在独立线程中排版，点击本地文件链接可在编辑器中打开当前项目内的文件。菜单提供创建分支、重命名和归档。
+- 右键编辑器可以加入整份文件或选区，也可以准备解释、修复、重构、生成代码、测试和文档注释的请求。
+- `/plan` 切换计划模式，`/review` 审阅未提交的 Git 改动，`/compact` 压缩上下文，`/skills` 加入技能，`/mcp` 显示 MCP 连接。
+- 每轮改动以可折叠的卡片留在消息流中。点击文件名查看当前工作区差异，点击 **恢复…** 可在本轮补丁可用时对照修改前后并选择差异块。新建、删除和重命名等结构性变更按整个文件恢复。Git 会先校验所选补丁。
+- 代码块可复制或应用到编辑器光标和当前选区。提交说明可以从版本控制菜单发起。
+- 行内代码补全可在插件设置中开启。停下输入后，Codex 读取光标附近的代码并显示灰色建议，按 Tab 接受。工作台运行任务时暂停后台补全。
+- 第一次在项目中使用 Codex 时会说明数据发送范围。聊天菜单里的 **项目数据授权** 可撤回授权，**清理旧的本地截图** 可删除本次 IDE 启动前保存的剪贴板截图。清理后相关历史预览可能失效。
+- 插件对直接发送的上下文和提交信息生成使用常见凭据规则。该检查不能替代代理的沙箱与工具权限，也不能识别所有秘密格式。行内补全另行授权，项目还必须处于受信任状态。
+
+## 复测
+
+```powershell
+.\build.ps1 -StudioHome 'D:\Android\Android Studio' -Test
+```
+
+测试覆盖发送模式、附件、审批回执、停止、Git 补丁回滚，以及通过本机 Codex 验证的当前轮插入。真实 Codex 测试使用本地模型测试服务和临时配置。
+
+此版本支持同一项目聊天窗口中的一个活跃轮次。排队消息保存在当前 IDE 进程里。JetBrains 专属模型服务、跨文件的实时预测式编辑和产品专用入口仍有差异。
+
+## License
+
+Copyright © 2026 BONE-G. Workbench for Codex is licensed under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`). It is provided without warranty to the extent permitted by law. The license covers this project. Codex, Android Studio and third-party services have their own terms.
+
+[Source code](https://github.com/BONE-G/workbench-for-codex) · [Report an issue](https://github.com/BONE-G/workbench-for-codex/issues)

@@ -1,0 +1,34 @@
+# Workbench for Codex privacy notice
+
+Version 0.5.3 · 2026-12-15 · Maintained by [BONE-G](https://github.com/BONE-G)
+
+## Where data goes
+
+The plugin connects to a locally installed Codex process in a trusted project after you grant project permission. The plugin has no developer-operated model relay or analytics endpoint. Codex may send requests to your configured model provider and use tools or MCP servers that you have configured. Their terms and retention settings apply. A local Codex process does not guarantee that the contents of your requests stay on this computer.
+
+- When you open the workbench, it can check sign-in status, list models and resume the last conversation for the project. Codex handles authentication and conversation history.
+- Chat, review and editing requests can include prompts, paths, editor selections, unsaved text, images, audio, skill references and file contents. Depending on permissions, the agent may read more files, execute commands, change files and use network services. Check the selected access mode before starting a task.
+- Commit message generation passes the selected file names, a diff excerpt and the chosen prompt to Codex.
+- Inline completion is disabled by default and requires a separate opt-in. When enabled in an authorized project, it can send a file name and code around the caret as you edit, up to 4,500 characters before and 1,600 after the caret.
+
+Checks for common credential patterns and sensitive file names cover some inputs only. They cannot detect every secret or prevent independent tool access. Avoid sending secrets or data you may not share.
+
+## Storage and controls
+
+The IDE stores preferences, permission choices, prompt templates, window state and the most recent conversation ID. Access choices, including full access when selected, can persist across restarts for the project. You can change the access mode in the workbench. Queued messages are held in memory. Clipboard images may be copied into the IDE system directory under `codex-workbench/clipboard` for use in requests and history previews.
+
+To stop new requests, stop any running work and revoke project data permission from the workbench menu. You can also disable inline completion under **Settings → Tools → Codex Workbench**. The workbench menu can remove clipboard copies from prior IDE sessions. Removing these images may break older previews. Revoking access does not erase data already sent. Use Codex and your provider's controls for stored conversations and provider data.
+
+## Contact
+
+For general questions, use [the project issue tracker](https://github.com/BONE-G/workbench-for-codex/issues). Issues are public. Never post private code, credentials, logs containing personal data or private screenshots there. For sensitive inquiries, use the private contact address on the publisher's Marketplace profile when available.
+
+## 中文说明
+
+本插件在受信任的项目中获得授权后连接本机 Codex。打开工作台时可以查询登录状态、模型和最近对话。插件没有开发者运营的模型中转或统计服务。Codex 可将请求交给配置的模型提供方，并按权限访问文件、执行命令、联网或调用 MCP 等工具。各服务依照自己的规则处理和保存数据。
+
+聊天、审阅和编辑可能发送指令、路径、选区、未保存文本、文件内容、图片、音频和技能引用。生成提交信息会使用所选文件名、差异片段和提示词。行内补全默认关闭，另行授权后可在编辑时发送文件名、光标前最多 4,500 个字符和后最多 1,600 个字符。常见凭据检查无法拦截所有秘密，也无法限制代理独立读取文件。
+
+IDE 保存偏好、授权选择、提示词模板、窗口状态和最近对话标识。已选的完整访问可在重启后继续生效，可在工作台调整。排队消息保留在内存中。粘贴的截图副本可能留在 IDE 系统目录供历史预览。工作台菜单可以清理此前启动会话留下的截图，清理后相关预览可能失效。
+
+停止正在运行的任务后，可从工作台菜单撤回项目数据授权，并在插件设置中关闭行内补全。撤回授权不会删除已发送的数据。历史记录和服务端数据请通过 Codex 和相应提供方管理。公开反馈请使用上面的项目问题跟踪页，避免附带任何隐私信息。
