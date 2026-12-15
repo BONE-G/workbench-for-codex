@@ -2,7 +2,7 @@
   <id>local.androidstudio.codexchat</id>
   <name>Workbench for Codex</name>
   <version>0.5.3</version>
-  <vendor>Local Studio Tools</vendor>
+  <vendor>BONE-G</vendor>
   <resource-bundle>messages.CodexWorkbenchBundle</resource-bundle>
   <idea-version since-build="262" until-build="262.*"/>
   <depends>com.intellij.modules.platform</depends>
