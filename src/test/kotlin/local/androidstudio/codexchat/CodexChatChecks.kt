@@ -1,15 +1,20 @@
 package local.androidstudio.codexchat
 
 import com.google.gson.JsonObject
+import com.intellij.icons.AllIcons
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.actionSystem.KeyboardShortcut
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.editor.EditorModificationUtil
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.IconLoader
+import com.intellij.ui.components.JBCheckBox
+import com.intellij.util.ui.JBUI
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.awt.BorderLayout
 import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
@@ -25,6 +30,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
 import javax.imageio.ImageIO
+import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JEditorPane
@@ -56,6 +62,7 @@ fun main(args: Array<String>) = runBlocking {
     checkHistoryMarkdown(sandbox)
     checkWorkbenchLayout(this)
     checkMediaTransfer(staging)
+    checkImageThumbnails(staging)
     checkPrivacy(staging, sandbox)
     checkCommandTitles()
     checkProtocol(source, sandbox)
@@ -320,8 +327,14 @@ private suspend fun checkWorkbenchLayout(scope: CoroutineScope) {
             useWorkbenchFont()
             select(2, 4)
         }
-        val button = chatButton("发送", primary = true)
-        val actions = ComposerActions(chatButton("＋"), chatButton("当前文件"), chatButton("插入本轮"), chatButton("停止"), button)
+        val attach = composerButton(AllIcons.General.Add)
+        val current = composerButton(AllIcons.Actions.ListFiles)
+        val fast = JBCheckBox("Fast 模式").apply { useWorkbenchFont() }
+        val access = composerButton(AllIcons.General.ArrowDown).apply { text = "自动审批" }
+        val insert = composerButton().apply { text = "插入本轮" }
+        val stop = composerButton(AllIcons.Run.Stop)
+        val button = composerButton(primary = true).apply { text = "排队" }
+        val actions = ComposerActions(listOf(attach, current, fast, access), insert, stop, button)
         val root = JPanel().apply {
             add(pane)
             add(draft)
@@ -337,6 +350,12 @@ private suspend fun checkWorkbenchLayout(scope: CoroutineScope) {
                 actions.setSize(width, 1)
                 actions.setSize(width, actions.preferredSize.height)
                 actions.doLayout()
+                check(attach.width == JBUI.scale(28) && current.width == JBUI.scale(28))
+                check(attach.x == JBUI.scale(3) && current.x == attach.x + attach.width + JBUI.scale(3))
+                check(button.x + button.width == width - JBUI.scale(3))
+                if (insert.width + stop.width + button.width + 4 * JBUI.scale(3) <= width) {
+                    check(button.y < insert.y + insert.height && stop.y < insert.y + insert.height)
+                }
                 for ((index, item) in actions.components.withIndex()) {
                     check(actions.bounds.contains(item.bounds)) { "Action ${item.bounds} outside ${actions.bounds}" }
                     check(actions.components.take(index).none { it.bounds.intersects(item.bounds) })
@@ -353,6 +372,67 @@ private suspend fun checkWorkbenchLayout(scope: CoroutineScope) {
                 }
             }
         }
+        insert.isVisible = false
+        stop.isVisible = false
+        button.text = ""
+        val iconPath = "/icons/workbenchSend.svg"
+        checkNotNull(ChatPanel::class.java.getResource(iconPath))
+        button.icon = IconLoader.getIcon(iconPath, ChatPanel::class.java)
+        fast.text = "Fast"
+        access.text = "Auto approval"
+        actions.setSize(JBUI.scale(420), 1)
+        actions.setSize(actions.width, actions.preferredSize.height)
+        actions.doLayout()
+        check(listOf(current, fast, access, button).all { it.y < attach.y + attach.height })
+        check(attach.width == JBUI.scale(28) && button.width <= JBUI.scale(34))
+        check(button.x > access.x + access.width)
+        access.text = "Manual approval"
+        val largeFont = custom.copy(size = 32).resolve()
+        refreshWorkbenchFonts(root, largeFont)
+        val mode = composerButton(AllIcons.General.ArrowDown).apply {
+            text = "Code"
+            font = largeFont
+        }
+        val model = composerButton(AllIcons.General.ArrowDown).apply {
+            text = "Extra long model name · Medium"
+            font = largeFont
+        }
+        val options = ComposerActions(listOf(mode, model))
+        val images = JPanel().apply {
+            repeat(5) { add(ImageAttachmentChip(chatButton(icon = AttachmentThumbnail()), chatButton())) }
+        }
+        val strip = ComposerAttachmentStrip(images)
+        val frame = ChatSurface().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            border = JBUI.Borders.empty(6, 5, 4, 5)
+            add(strip)
+            add(actions)
+        }
+        val controls = ComposerControls(frame, actions, options).apply {
+            add(frame)
+            add(options)
+        }
+        val container = JPanel(BorderLayout()).apply { add(controls, BorderLayout.SOUTH) }
+        val toolbarHeights = listOf(900, 260, 900).map { width ->
+            container.setSize(JBUI.scale(width), JBUI.scale(600))
+            container.doLayout()
+            controls.doLayout()
+            frame.doLayout()
+            strip.doLayout()
+            val expected = images.preferredSize.height - images.insets.bottom
+            if (width == 260) check(strip.height >= expected + strip.horizontalScrollBar.preferredSize.height)
+            else check(strip.height == expected)
+            for (bar in listOf(actions, options)) {
+                bar.doLayout()
+                check(bar.height == bar.preferredSize.height)
+                for (item in bar.components.filter { it.isVisible }) {
+                    check(item.x >= 0 && item.x + item.width <= bar.width)
+                    check(item.y >= 0 && item.y + item.height <= bar.height)
+                }
+            }
+            controls.height
+        }
+        check(toolbarHeights[1] > toolbarHeights[0] && toolbarHeights[0] == toolbarHeights[2])
         refreshWorkbenchFonts(root, system.resolve())
         check(pane.font == workbenchFont() && document.getText(0, document.length) == original)
 
@@ -570,6 +650,7 @@ private fun checkMediaTransfer(staging: Path) {
     check(editor.text == "已有草稿" && pasted.size == 1)
     val attachment = pasted.single()
     check(ImageIO.read(File(attachment.path)).getRGB(2, 1) == 0x6B3B5FC9)
+    check(readAttachmentThumbnail(attachment.path)?.getRGB(2, 1) == 0x6B3B5FC9)
     val input = composeInput("", pasted).objects()
     check(input.single { it.str("type") == "localImage" }.str("path") == attachment.path)
     discardClipboardCopy(attachment)
@@ -591,6 +672,64 @@ private fun checkMediaTransfer(staging: Path) {
     check(handler.importData(editor, transfer(DataFlavor.javaFileListFlavor, files)) && dropped == files)
     check(handler.importData(editor, StringSelection("Plain text paste")) && editor.text == "Plain text paste")
     println("Clipboard PNG pixels, file transfer, plain text paste and draft cleanup passed")
+}
+
+private fun checkImageThumbnails(staging: Path) {
+    for ((width, height) in listOf(2400 to 1200, 600 to 2400)) {
+        val pixels = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+        val graphics = pixels.createGraphics()
+        graphics.color = java.awt.Color.RED
+        graphics.fillRect(0, 0, width / 2, height)
+        graphics.color = java.awt.Color.BLUE
+        graphics.fillRect(width / 2, 0, width / 2, height)
+        graphics.dispose()
+        val attachment = saveClipboardImage(pixels, staging.resolve("clipboard"))
+        val path = Path.of(attachment.path)
+        val original = Files.readAllBytes(path)
+        val preview = checkNotNull(readAttachmentThumbnail(attachment.path))
+        check(preview.width <= 144 && preview.height <= 96)
+        SwingUtilities.invokeAndWait {
+            val icon = AttachmentThumbnail(preview)
+            var opens = 0
+            var removals = 0
+            val open = chatButton(icon = icon).apply { addActionListener { opens++ } }
+            val remove = chatButton(hint = "移除图片").apply { addActionListener { removals++ } }
+            val chip = ImageAttachmentChip(open, remove)
+            chip.setSize(chip.preferredSize)
+            chip.doLayout()
+            check(chip.width <= JBUI.scale(54) && chip.height <= JBUI.scale(37))
+            check(remove.y == 0 && remove.x + remove.width == chip.width)
+            val corner = SwingUtilities.getDeepestComponentAt(chip, remove.x + remove.width / 2, remove.height / 2)
+            check(corner === remove)
+            remove.doClick(0)
+            check(opens == 0 && removals == 1)
+            check(SwingUtilities.getDeepestComponentAt(chip, chip.width / 2, chip.height / 2) === open)
+            open.doClick(0)
+            check(opens == 1 && removals == 1)
+            open.text = "broken.png"
+            chip.setSize(chip.preferredSize)
+            chip.doLayout()
+            check(!open.bounds.intersects(remove.bounds))
+            val rendered = BufferedImage(icon.iconWidth, icon.iconHeight, BufferedImage.TYPE_INT_ARGB)
+            val canvas = rendered.createGraphics()
+            icon.paintIcon(JButton(), canvas, 0, 0)
+            canvas.dispose()
+            val x = rendered.width / 2
+            val y = rendered.height / 2
+            check(rendered.getRGB(x - 3, y) == java.awt.Color.RED.rgb)
+            check(rendered.getRGB(x + 3, y) == java.awt.Color.BLUE.rgb)
+            if (width > height) check(rendered.getRGB(x, 0) == 0 && rendered.getRGB(0, y) != 0)
+            else check(rendered.getRGB(0, y) == 0 && rendered.getRGB(x, 0) != 0)
+        }
+        check(Files.readAllBytes(path).contentEquals(original))
+        check(composeInput("", listOf(attachment)).objects().last().str("path") == attachment.path)
+        discardClipboardCopy(attachment)
+        check(!Files.exists(path) && readAttachmentThumbnail(attachment.path) == null)
+    }
+    val corrupt = Files.writeString(staging.resolve("corrupt.png"), "not a PNG")
+    check(readAttachmentThumbnail(corrupt.toString()) == null)
+    check(readAttachmentThumbnail("https://example.invalid/image.png") == null)
+    println("Draft image thumbnails, aspect ratio, original attachment data and fallback passed")
 }
 
 private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000) {

@@ -19,6 +19,7 @@ import com.intellij.openapi.project.ProjectCloseListener
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.util.IconLoader
 import com.intellij.openapi.vcs.FileStatusListener
 import com.intellij.openapi.vcs.FileStatusManager
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -47,6 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Color
@@ -208,31 +210,30 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private var renderedBusy = false
     private var scrollPosted = false
     private val context = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(5), 0)).apply { background = chatSurface }
-    private val attachmentScroll = JBScrollPane(context, JBScrollPane.VERTICAL_SCROLLBAR_NEVER, JBScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED).apply {
-        isVisible = false
-        border = JBUI.Borders.empty()
-        viewport.background = chatSurface
-        maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(52))
-    }
+    private val attachmentScroll = ComposerAttachmentStrip(context).apply { isVisible = false }
     private val approvalArea = JPanel(BorderLayout())
     private val queueArea = JPanel(BorderLayout())
     private val planArea = JPanel(BorderLayout())
     private val notice = ComposerNotice(session::refreshStatus, session::fork)
-    private val attach = chatButton("＋").localize { toolTipText = ui("添加附件 · 可粘贴截图或拖入文件") }
-    private val addCurrent = localizedButton("当前文件", AllIcons.Actions.ListFiles).localize { toolTipText = ui("添加当前编辑的文件") }
-    private val send = chatButton(ui("发送"), primary = true)
-    private val stop = localizedButton("停止").localize { toolTipText = ui("停止 Codex") }
-    private val insert = localizedButton("插入本轮").localize { toolTipText = ui("插入当前 Codex 轮次 · Ctrl+Enter") }
+    private val attach = composerButton(AllIcons.General.Add).localize { toolTipText = ui("添加附件 · 可粘贴截图或拖入文件") }
+    private val addCurrent = composerButton(AllIcons.Actions.ListFiles).localize { toolTipText = ui("添加当前编辑的文件") }
+    private val sendIcon = IconLoader.getIcon("/icons/workbenchSend.svg", ChatPanel::class.java)
+    private val send = composerButton(sendIcon, primary = true)
+    private val stop = composerButton(AllIcons.Run.Stop).localize { toolTipText = ui("停止 Codex") }
+    private val insert = composerButton().localize {
+        text = ui("插入本轮")
+        toolTipText = ui("插入当前 Codex 轮次 · Ctrl+Enter")
+    }
     private val newChat = localizedButton("新任务", AllIcons.General.Add)
     private val history = localizedButton("历史", AllIcons.Vcs.History)
-    private val modeButton = chatButton()
-    private val accessButton = chatButton()
-    private val modelButton = chatButton()
+    private val modeButton = composerButton()
+    private val accessButton = composerButton()
+    private val modelButton = composerButton()
     private val fastButton = JBCheckBox().apply {
         isOpaque = false
         useWorkbenchFont()
     }.localize { text = ui("Fast 模式") }
-    private val expandComposer = chatButton("↗")
+    private val expandComposer = composerButton(AllIcons.General.ExpandComponent)
     private val optionStore = PropertiesComponent.getInstance(project)
     // 审批方式按项目保存在本机 IDE 中，别人的项目文件不能替用户开启完整访问。
     private val accessKey = "local.codexChat.access." + project.locationHash
@@ -264,6 +265,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         isOpaque = false
     }
     private val attachments = LinkedHashMap<String, Attachment>()
+    private val imageButtons = mutableMapOf<String, JButton>()
+    private val thumbnailIO = Dispatchers.IO.limitedParallelism(2)
     private val suggestionModel = DefaultListModel<ContextOption>()
     private val suggestions = JBList(suggestionModel)
     private val suggestionArea = JBScrollPane(suggestions).apply {
@@ -331,6 +334,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             }, BorderLayout.CENTER)
             add(row(newChat, history, more), BorderLayout.EAST)
         }
+        val actions = ComposerActions(listOf(attach, addCurrent, fastButton, accessButton), insert, stop, send)
+        val options = ComposerActions(listOf(modeButton, modelButton))
         val frame = ChatSurface().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             border = JBUI.Borders.empty(6, 5, 4, 5)
@@ -345,13 +350,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                     add(expandComposer, BorderLayout.NORTH)
                 }, BorderLayout.EAST)
             })
-            add(ComposerActions(attach, addCurrent, insert, stop, send))
+            add(actions)
             components.filterIsInstance<JComponent>().forEach { it.alignmentX = Component.LEFT_ALIGNMENT }
         }
-        val controls = JPanel().apply {
-            isOpaque = false
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            border = JBUI.Borders.empty(4, 10, 4, 10)
+        val controls = ComposerControls(frame, actions, options).apply {
             val feedback = JPanel(BorderLayout()).apply {
                 isOpaque = false
                 border = JBUI.Borders.empty(5, 3, 2, 3)
@@ -362,15 +364,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             add(approvalArea)
             add(planArea)
             add(frame)
-            add(JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(2))).apply {
-                isOpaque = false
-                border = JBUI.Borders.empty(0, 2)
-                add(modeButton)
-                add(accessButton)
-                add(fastButton)
-                add(modelButton)
-                modelButton.horizontalAlignment = JButton.LEADING
-            })
+            modelButton.horizontalAlignment = JButton.LEADING
+            add(options)
             add(feedback)
             components.filterIsInstance<JComponent>().forEach { it.alignmentX = Component.LEFT_ALIGNMENT }
         }
@@ -404,7 +399,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         expandComposer.addActionListener {
             val expanding = composer.rows == 3
             composer.rows = if (expanding) 9 else 3
-            expandComposer.text = if (expanding) "↙" else "↗"
+            expandComposer.icon = if (expanding) AllIcons.General.CollapseComponent else AllIcons.General.ExpandComponent
             expandComposer.toolTipText = if (expanding) ui("收起输入框") else ui("展开输入框")
             expandComposer.accessibleContext.accessibleName = expandComposer.toolTipText
             frame.invalidate()
@@ -645,7 +640,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             if (attachments.size >= ATTACHMENT_LIMIT && !attachments.containsKey(item.key)) {
                 discardClipboardCopy(item)
                 reachedLimit = true
-            } else attachments[item.key] = item
+            } else {
+                attachments[item.key] = item
+                imageButtons.remove(item.key)
+            }
         }
         renderAttachments()
         if (items.any { it.audio } && session.modelCatalog.isEmpty() && canConnectCodex(project)) {
@@ -678,26 +676,57 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         }
     }
 
+    private fun imageButton(item: Attachment, caption: String, details: String): JButton {
+        // Git 状态和语言切换都会重建附件栏，同一张草稿图片只解码一次。
+        val button = imageButtons.getOrPut(item.key) {
+            val preview = chatButton(icon = AttachmentThumbnail()).apply {
+                addActionListener { openWorkbenchAttachment(project, item) }
+            }
+            scope.launch {
+                val pixels = withContext(thumbnailIO) { readAttachmentThumbnail(item.path) }
+                if (imageButtons[item.key] !== preview) return@launch
+                if (pixels != null) preview.icon = AttachmentThumbnail(pixels)
+                else {
+                    preview.icon = AllIcons.FileTypes.Image
+                    preview.text = if (item.clipboardCopy) ui("剪贴板图片") else caption
+                }
+            }
+            preview
+        }
+        if (button.icon !is AttachmentThumbnail) button.text = caption
+        button.toolTipText = ui("查看原图 · {0}", details)
+        button.accessibleContext.accessibleName = button.toolTipText
+        return button
+    }
+
     private fun renderAttachments() {
+        imageButtons.keys.retainAll(attachments.keys)
         context.removeAll()
         for (item in attachments.values) {
             val mark = gitMark(project, item.file)
             val chip = ChatSurface(chatSelection, outlined = false).apply {
-                layout = BorderLayout(JBUI.scale(5), 0)
+                layout = BorderLayout(if (item.image) 0 else JBUI.scale(5), 0)
                 alignmentX = Component.LEFT_ALIGNMENT
-                border = JBUI.Borders.empty(0, 7, 0, 1)
+                border = JBUI.Borders.empty(0, if (item.image && mark == null) 1 else 7, 0, 1)
                 val filename = buildString {
                     append(if (item.clipboardCopy) ui("剪贴板图片") else item.label.replace('\\', '/').substringAfterLast('/'))
                     item.lines?.let { append(':').append(it) }
                 }
                 val caption = if (filename.length > 34) filename.take(31) + "…" else filename
-                val details = listOfNotNull(item.label, mark?.detail, item.lines).joinToString(" · ")
-                val label = if (item.image || item.audio) chatButton(caption,
-                    if (item.image) AllIcons.FileTypes.Image else AllIcons.Actions.ListFiles, details).apply {
-                    addActionListener { openWorkbenchAttachment(project, item) }
-                } else JBLabel(caption).apply {
-                    useWorkbenchFont()
-                    toolTipText = details
+                val title = if (item.clipboardCopy) filename else item.label
+                val details = listOfNotNull(title, mark?.detail, item.lines).joinToString(" · ")
+                val remove = chatButton(icon = AllIcons.General.Close, hint = ui("移除 {0}", filename)).apply {
+                    addActionListener { attachments.remove(item.key)?.let(::discardClipboardCopy); renderAttachments() }
+                }
+                val label = when {
+                    item.image -> ImageAttachmentChip(imageButton(item, caption, details), remove)
+                    item.audio -> chatButton(caption, AllIcons.Actions.ListFiles, details).apply {
+                        addActionListener { openWorkbenchAttachment(project, item) }
+                    }
+                    else -> JBLabel(caption).apply {
+                        useWorkbenchFont()
+                        toolTipText = details
+                    }
                 }
                 if (mark != null) add(JBLabel(mark.label).apply {
                     foreground = gitColor(mark)
@@ -705,10 +734,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                     toolTipText = mark.detail
                 }, BorderLayout.WEST)
                 add(label, BorderLayout.CENTER)
-                add(chatButton(icon = AllIcons.General.Close, hint = ui("移除 {0}", filename)).apply {
-                    preferredSize = JBUI.size(24, 24)
-                    addActionListener { attachments.remove(item.key)?.let(::discardClipboardCopy); renderAttachments() }
-                }, BorderLayout.EAST)
+                if (!item.image) add(remove, BorderLayout.EAST)
             }
             context.add(chip)
         }
@@ -1144,9 +1170,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
 
     private fun updateSendButton() {
         val primaryStop = showStopAsPrimary
+        send.icon = if (session.running) null else sendIcon
         send.text = when {
             primaryStop -> ui("停止")
-            !session.running -> ui("发送")
+            !session.running -> ""
             ctrlDown && session.canSteer -> ui("插入本轮")
             else -> ui("排队")
         }
@@ -1157,6 +1184,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             session.running -> ui("Enter 排队 · Shift+Enter 换行")
             else -> ui("Enter 发送 · Shift+Enter 换行")
         }
+        send.accessibleContext.accessibleName = send.text.ifEmpty { ui("发送") }
         insert.isVisible = session.canInsertNow && !ctrlDown && !primaryStop
         send.isEnabled = if (primaryStop) session.canStop
             else session.canSendToThread && !session.revertingPatch && pendingAttachmentImports == 0
@@ -1337,6 +1365,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         waitTimer.stop()
         renderTimer.stop()
         scope.cancel()
+        imageButtons.clear()
         attachments.values.forEach(::discardClipboardCopy)
         if (session.view === this) {
             session.view = null
@@ -1392,25 +1421,162 @@ internal class ComposerNotice(retry: () -> Unit, fork: () -> Unit) : JPanel(Bord
     }
 }
 
-internal class ComposerActions(
-    private val attach: JButton,
-    private val current: JButton,
-    vararg actions: JButton,
-) : JPanel(WrapLayout(FlowLayout.RIGHT, JBUI.scale(4), JBUI.scale(2))) {
+internal fun composerButton(icon: Icon? = null, primary: Boolean = false) = chatButton(icon = icon, primary = primary).apply {
+    border = JBUI.Borders.empty(2, if (primary) 6 else 3)
+    iconTextGap = JBUI.scale(3)
+}
+
+internal class ImageAttachmentChip(private val preview: JButton, private val remove: JButton) : JPanel(null) {
     init {
         isOpaque = false
-        add(attach)
-        add(current)
-        actions.forEach(::add)
+        preview.border = JBUI.Borders.empty(2, 1)
+        remove.border = JBUI.Borders.empty()
+        remove.icon = ThumbnailCloseIcon
+        // 删除按钮在最上层，单独接收鼠标和键盘操作。
+        add(remove)
+        add(preview)
+    }
+
+    override fun isOptimizedDrawingEnabled() = false
+
+    override fun getPreferredSize(): Dimension {
+        val size = preview.preferredSize
+        if (!preview.text.isNullOrEmpty()) size.width += JBUI.scale(18)
+        return size
     }
 
     override fun doLayout() {
-        // 先按可用宽度换行，再把附件入口靠左，发送和停止留在各自行的右侧。
-        super.doLayout()
-        val gap = (layout as FlowLayout).hgap
-        attach.setLocation(gap, attach.y)
-        val sameRow = current.y < attach.y + attach.height
-        current.setLocation(if (sameRow) attach.x + attach.width + gap else gap, current.y)
+        val side = JBUI.scale(18)
+        val reserve = if (preview.text.isNullOrEmpty()) 0 else side
+        preview.setBounds(0, 0, width - reserve, height)
+        remove.setBounds(width - side, 0, side, side)
+    }
+}
+
+private object ThumbnailCloseIcon : Icon {
+    override fun getIconWidth() = JBUI.scale(16)
+    override fun getIconHeight() = iconWidth
+
+    override fun paintIcon(c: Component, g: Graphics, x: Int, y: Int) {
+        val graphics = g.create() as Graphics2D
+        try {
+            graphics.translate(x, y)
+            graphics.scale(iconWidth / 16.0, iconHeight / 16.0)
+            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            graphics.color = if (c is JButton && (c.model.isRollover || c.isFocusOwner)) Color(0x624C9B) else Color(0, 0, 0, 175)
+            graphics.fillOval(1, 1, 14, 14)
+            graphics.color = Color.WHITE
+            graphics.stroke = BasicStroke(1.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+            graphics.drawLine(5, 5, 11, 11)
+            graphics.drawLine(11, 5, 5, 11)
+        } finally {
+            graphics.dispose()
+        }
+    }
+}
+
+internal class ComposerAttachmentStrip(private val row: JPanel) :
+    JBScrollPane(row, VERTICAL_SCROLLBAR_NEVER, HORIZONTAL_SCROLLBAR_AS_NEEDED) {
+    init {
+        border = JBUI.Borders.empty()
+        viewport.background = chatSurface
+    }
+
+    override fun getPreferredSize(): Dimension {
+        val content = row.preferredSize
+        val available = parent?.let { it.width - it.insets.left - it.insets.right } ?: width
+        // Studio 的悬浮滚动条会在布局后给附件行追加下边距，首次测量时也要留出这段高度。
+        val scrollHeight = if (available > 0 && content.width > available) horizontalScrollBar.preferredSize.height else 0
+        return Dimension(content.width, content.height - row.insets.bottom + scrollHeight)
+    }
+
+    override fun getMaximumSize() = Dimension(Int.MAX_VALUE, preferredSize.height)
+}
+
+internal class ComposerControls(
+    private val frame: ChatSurface,
+    private val actions: ComposerActions,
+    private val options: ComposerActions,
+) : JPanel() {
+    init {
+        isOpaque = false
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        border = JBUI.Borders.empty(4, 10, 4, 10)
+    }
+
+    override fun getPreferredSize(): Dimension {
+        // BorderLayout 先分配底栏宽度，再询问高度。让两层 BoxLayout 在本次布局就用新宽度计算行数。
+        val innerWidth = width - insets.left - insets.right
+        val actionWidth = innerWidth - frame.insets.left - frame.insets.right
+        if (actionWidth > 0 && (actions.width != actionWidth || options.width != innerWidth)) {
+            frame.setSize(innerWidth, frame.height)
+            actions.setSize(actionWidth, actions.height)
+            options.setSize(innerWidth, options.height)
+            (frame.layout as BoxLayout).invalidateLayout(frame)
+            (layout as BoxLayout).invalidateLayout(this)
+        }
+        return super.getPreferredSize()
+    }
+}
+
+internal class ComposerActions(
+    private val leading: List<JComponent>,
+    vararg actions: JButton,
+) : JPanel(null) {
+    init {
+        isOpaque = false
+        leading.forEach(::add)
+        actions.forEach(::add)
+    }
+
+    override fun getPreferredSize() = arrange(place = false)
+    override fun getMinimumSize() = Dimension(0, preferredSize.height)
+    override fun getMaximumSize() = Dimension(Int.MAX_VALUE, preferredSize.height)
+
+    override fun doLayout() {
+        arrange(place = true)
+    }
+
+    private fun arrange(place: Boolean): Dimension {
+        val gap = JBUI.scale(3)
+        val padding = JBUI.scale(2)
+        val items = components.filter { it.isVisible }
+        // 按内容测量，避免主题给图标按钮套用对话框按钮的最小宽度。
+        val sizes = items.map { it.preferredSize }
+        val natural = sizes.sumOf { it.width + gap } + gap
+        val available = ((width.takeIf { it > 0 } ?: natural) - gap * 2).coerceAtLeast(1)
+        val split = leading.count { it.isVisible }
+        val actionWidth = sizes.drop(split).sumOf { it.width + gap } - gap
+        var y = padding
+        var start = 0
+        while (start < items.size) {
+            var end = start
+            var rowWidth = 0
+            var rowHeight = 0
+            while (end < items.size) {
+                val size = sizes[end]
+                // 插入、停止、排队优先一起换行，只有整行都放不下才拆开。
+                val required = if (end == split) actionWidth else size.width
+                if (end > start && rowWidth + required > available) break
+                rowWidth += size.width + gap
+                rowHeight = maxOf(rowHeight, size.height)
+                end++
+            }
+            if (place) {
+                val rightWidth = if (start < split) actionWidth else rowWidth - gap
+                var x = gap
+                for (i in start until end) {
+                    val size = sizes[i]
+                    val w = minOf(size.width, available)
+                    if (i == maxOf(start, split)) x = gap + maxOf(0, available - rightWidth)
+                    items[i].setBounds(x, y + (rowHeight - size.height) / 2, w, size.height)
+                    x += w + gap
+                }
+            }
+            y += rowHeight + padding
+            start = end
+        }
+        return Dimension(natural, y)
     }
 }
 

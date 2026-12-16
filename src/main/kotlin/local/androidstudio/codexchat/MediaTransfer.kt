@@ -1,10 +1,16 @@
 package local.androidstudio.codexchat
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.util.ui.JBUI
+import java.awt.Component
+import java.awt.Graphics
+import java.awt.Graphics2D
 import java.awt.Image
+import java.awt.RenderingHints
 import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.Transferable
@@ -16,9 +22,12 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import javax.imageio.ImageIO
+import javax.imageio.stream.MemoryCacheImageInputStream
+import javax.swing.Icon
 import javax.swing.ImageIcon
 import javax.swing.JComponent
 import javax.swing.TransferHandler
+import kotlin.math.roundToInt
 
 // Studio 的编辑器粘贴动作只取文本，纯截图不会经过 Swing 的 TransferHandler。
 // 只为输入框中的图片启用本动作，普通文本仍交给 IDE 处理。
@@ -104,6 +113,59 @@ internal class MediaTransferHandler(
     }
 
     private fun isAttachmentFlavor(flavor: DataFlavor) = flavor == DataFlavor.imageFlavor || flavor == DataFlavor.javaFileListFlavor
+}
+
+private const val THUMBNAIL_WIDTH = 48
+private const val THUMBNAIL_HEIGHT = 32
+
+internal class AttachmentThumbnail(private val image: BufferedImage? = null) : Icon {
+    override fun getIconWidth() = JBUI.scale(THUMBNAIL_WIDTH)
+    override fun getIconHeight() = JBUI.scale(THUMBNAIL_HEIGHT)
+
+    override fun paintIcon(c: Component, g: Graphics, x: Int, y: Int) {
+        if (image == null) {
+            val icon = AllIcons.FileTypes.Image
+            icon.paintIcon(c, g, x + (iconWidth - icon.iconWidth) / 2, y + (iconHeight - icon.iconHeight) / 2)
+            return
+        }
+        val scale = minOf(iconWidth.toDouble() / image.width, iconHeight.toDouble() / image.height)
+        val w = (image.width * scale).roundToInt().coerceAtLeast(1)
+        val h = (image.height * scale).roundToInt().coerceAtLeast(1)
+        val graphics = g.create() as Graphics2D
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            graphics.drawImage(image, x + (iconWidth - w) / 2, y + (iconHeight - h) / 2, w, h, null)
+        } finally {
+            graphics.dispose()
+        }
+    }
+}
+
+internal fun readAttachmentThumbnail(path: String): BufferedImage? = try {
+    // 预览仅处理本地草稿。读取首帧时直接降采样，避免为缩略图解码整张长截图。
+    val file = Path.of(path)
+    if (!file.isAbsolute || !Files.isRegularFile(file, NOFOLLOW_LINKS)) null
+    else Files.newInputStream(file, NOFOLLOW_LINKS).use { stream ->
+        MemoryCacheImageInputStream(stream).use { input ->
+            val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return null
+            try {
+                reader.setInput(input, true, true)
+                val width = reader.getWidth(0)
+                val height = reader.getHeight(0)
+                if (width <= 0 || height <= 0 || width.toLong() * height > 128_000_000L) return null
+                // 预留三倍像素供高分屏绘制。
+                val step = maxOf((width - 1) / (THUMBNAIL_WIDTH * 3), (height - 1) / (THUMBNAIL_HEIGHT * 3)) + 1
+                val params = reader.defaultReadParam
+                params.setSourceSubsampling(step, step, 0, 0)
+                reader.read(0, params)
+            } finally {
+                reader.dispose()
+            }
+        }
+    }
+} catch (_: Exception) {
+    // 不支持的格式、文件已移除等情况保留原附件按钮。
+    null
 }
 
 private fun clipboardDirectory(): Path = Path.of(PathManager.getSystemPath(), "codex-workbench", "clipboard")
