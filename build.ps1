@@ -43,7 +43,10 @@ try {
             '-d', $testClasses) + $testSources) (Join-Path $staging 'test-compile.txt')
         $testRun = Join-Path $staging 'test-launch.txt'
         $codex = Get-Command codex.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-        @('-Djava.awt.headless=true', '-Dfile.encoding=UTF-8', '-cp',
+        # 在独立测试进程里创建 JBLabel 和 JBScrollPane 时使用 Studio 的 Swing 模块参数。
+        @('-Djava.awt.headless=true', '-Dfile.encoding=UTF-8',
+            '--add-opens=java.desktop/javax.swing=ALL-UNNAMED',
+            '--add-opens=java.desktop/javax.swing.plaf.basic=ALL-UNNAMED', '-cp',
             ($testClassPath + [IO.Path]::PathSeparator + $testClasses + [IO.Path]::PathSeparator + $resources),
             'local.androidstudio.codexchat.CodexChatChecksKt', $staging, $PSScriptRoot, $codex.Source) |
             Where-Object { $null -ne $_ } |

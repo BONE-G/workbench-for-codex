@@ -5,6 +5,7 @@ import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.CommonShortcuts
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
@@ -25,7 +26,6 @@ import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.ui.JBColor
-import com.intellij.ui.ListSpeedSearch
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBList
@@ -34,6 +34,7 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.content.ContentFactory
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import com.intellij.util.ui.WrapLayout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +47,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.BorderLayout
+import java.awt.CardLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
@@ -54,7 +56,9 @@ import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GridLayout
 import java.awt.RenderingHints
+import java.awt.Toolkit
 import java.awt.event.ActionEvent
+import java.awt.event.HierarchyEvent
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
@@ -125,11 +129,16 @@ class CodexToolWindow : ToolWindowFactory, DumbAware {
         val session = project.getService(ChatSession::class.java)
         val panel = ChatPanel(project, session)
         session.view = panel
+        // Studio 恢复布局时可能提前创建隐藏面板，只有实际显示才需要会话。
+        panel.root.addHierarchyListener { event ->
+            if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && session.view === panel) {
+                session.windowVisibilityChanged(panel.root.isShowing)
+            }
+        }
         val content = ContentFactory.getInstance().createContent(panel.root, "", false)
-        content.setPreferredFocusableComponent(panel.composer)
+        content.setPreferredFocusedComponent { panel.preferredFocus }
         content.setDisposer(panel)
         toolWindow.contentManager.addContent(content)
-        session.initialize()
     }
 }
 
@@ -156,9 +165,6 @@ internal class WorkbenchWindowState(private var saved: Boolean?, private val sav
 
 private data class ModelOption(val label: String, val id: String, val definition: JsonObject = JsonObject())
 private data class ContextOption(val name: String, val attachment: Attachment)
-private data class HistoryOption(val name: String, val id: String) {
-    override fun toString() = name.ifBlank { ui("未命名任务") }
-}
 
 internal fun loadTurnOptions(access: String?, read: (String) -> String?): TurnOptions {
     val mode = read("local.codexChat.mode")
@@ -211,6 +217,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private val approvalArea = JPanel(BorderLayout())
     private val queueArea = JPanel(BorderLayout())
     private val planArea = JPanel(BorderLayout())
+    private val notice = ComposerNotice(session::refreshStatus, session::fork)
     private val attach = chatButton("＋").localize { toolTipText = ui("添加附件 · 可粘贴截图或拖入文件") }
     private val addCurrent = localizedButton("当前文件", AllIcons.Actions.ListFiles).localize { toolTipText = ui("添加当前编辑的文件") }
     private val send = chatButton(ui("发送"), primary = true)
@@ -235,11 +242,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private var availableFast: String? = null
     private var shownThreadOptions = Triple("", "", "")
     private var contextPopup: JBPopup? = null
-    private var historyPopup: JBPopup? = null
     private var mcpPopup: JBPopup? = null
     private var historyRequest: Job? = null
-    private var historyChoices = emptyList<HistoryOption>()
     private var pendingAttachmentImports = 0
+    private val clipboard = Toolkit.getDefaultToolkit().systemClipboard
     val composer = JBTextArea(3, 24).apply {
         lineWrap = true
         wrapStyleWord = true
@@ -247,6 +253,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         font = workbenchFont()
         border = JBUI.Borders.empty(8, 10, 4, 10)
     }.localize { accessibleContext.accessibleName = ui("Codex 消息") }
+    private val screenshotAction = PasteScreenshotAction(clipboard) {
+        importAttachments { listOf(saveClipboardImage(readClipboardImage(clipboard))) }
+        composer.requestFocusInWindow()
+    }
     private val composerScroll = JBScrollPane(composer).apply {
         name = "composerScroll"
         border = JBUI.Borders.empty()
@@ -268,9 +278,16 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private var queueSignature = ""
     private var currentPlan = ""
     private var modelsVersion: List<JsonObject> = emptyList()
+    private var loadingModels = false
     private val renderTimer = Timer(65) { render() }.apply { isRepeats = false }
     private val waitTimer = Timer(1_000) { renderStatus() }
-    val root = JPanel(BorderLayout()).apply { background = chatBackground }
+    private val pages = CardLayout()
+    val root = JPanel(pages).apply { background = chatBackground }
+    private val historyPage = TaskHistoryPanel(project.name, ::showChat, ::showHistory) { id, name ->
+        showChat()
+        session.resume(id, name)
+    }
+    val preferredFocus: JComponent get() = if (historyPage.isVisible) historyPage.search else composer
     private val emptyTaskActions = JPanel(GridLayout(2, 2, JBUI.scale(6), JBUI.scale(3))).apply {
         isOpaque = false
         alignmentX = Component.LEFT_ALIGNMENT
@@ -316,6 +333,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         val frame = ChatSurface().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             border = JBUI.Borders.empty(6, 5, 4, 5)
+            add(notice)
             add(attachmentScroll)
             add(suggestionArea)
             add(JPanel(BorderLayout()).apply {
@@ -357,9 +375,13 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             add(feedback)
             components.filterIsInstance<JComponent>().forEach { it.alignmentX = Component.LEFT_ALIGNMENT }
         }
-        root.add(toolbar, BorderLayout.NORTH)
-        root.add(transcript, BorderLayout.CENTER)
-        root.add(controls, BorderLayout.SOUTH)
+        root.add(JPanel(BorderLayout()).apply {
+            isOpaque = false
+            add(toolbar, BorderLayout.NORTH)
+            add(transcript, BorderLayout.CENTER)
+            add(controls, BorderLayout.SOUTH)
+        }, "chat")
+        root.add(historyPage, "history")
         cards.add(emptyTaskActions)
         val addFiles: (List<java.io.File>) -> Unit = { files ->
             importAttachments {
@@ -372,6 +394,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         val addImage: (java.awt.Image) -> Unit = { image -> importAttachments { listOf(saveClipboardImage(image)) } }
         composer.transferHandler = MediaTransferHandler(composer.transferHandler, addFiles, addImage)
         frame.transferHandler = MediaTransferHandler(null, addFiles, addImage)
+        screenshotAction.registerCustomShortcutSet(CommonShortcuts.getPaste(), composer, this)
         for (label in listOf(account, status, usage)) {
             label.foreground = UIUtil.getContextHelpForeground()
             label.font = workbenchFont().deriveFont(JBUI.Fonts.smallFont().size2D)
@@ -437,7 +460,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private fun refreshLanguage() {
         localizedControls.forEach { it() }
         contextPopup?.cancel()
-        historyPopup?.cancel()
+        historyPage.refreshLanguage()
         mcpPopup?.cancel()
         suggestionJob?.cancel()
         hideSuggestions()
@@ -453,6 +476,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     }
 
     fun prepare(text: String, attachment: Attachment? = null, preferredMode: ChatMode? = null) {
+        showChat()
         if (text.isNotBlank()) {
             if (composer.text.isBlank()) composer.text = text else composer.append("\n\n$text")
         }
@@ -593,7 +617,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         contextPopup?.cancel()
         val width = (root.width - JBUI.scale(22)).coerceIn(JBUI.scale(230), JBUI.scale(384))
         val height = (root.height - JBUI.scale(124)).coerceIn(JBUI.scale(250), JBUI.scale(422))
-        contextPopup = AttachmentPicker(project, session, attach, width, height) { item ->
+        contextPopup = AttachmentPicker(project, session, attach, width, height, screenshotAction.paste) { item ->
             addAttachment(item)
             SwingUtilities.invokeLater { composer.requestFocusInWindow() }
         }.show(skills) { contextPopup = null }
@@ -612,6 +636,9 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             } else attachments[item.key] = item
         }
         renderAttachments()
+        if (items.any { it.audio } && session.modelCatalog.isEmpty() && canConnectCodex(project)) {
+            withModels { updateOptionLabels() }
+        }
         if (reachedLimit) status.text = ui("每条消息最多添加 40 个附件")
     }
 
@@ -698,33 +725,72 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             }
             showAbove(menu, accessButton)
         }
-        modelButton.addActionListener {
-            val menu = JPopupMenu()
-            val modelOption = currentModel()
-            menu.add(JMenuItem(ui("模型")).apply { isEnabled = false })
-            choices(menu, availableModels.map { it.label to it.id }, turnOptions.model) {
-                optionStore.setValue("local.codexChat.model", it, "")
-                turnOptions = turnOptions.copy(model = it)
-                updateModelSettings()
-            }
-            menu.addSeparator()
-            menu.add(JMenuItem(ui("推理强度")).apply { isEnabled = false })
-            val inherited = defaultEffort(modelOption)
-            val efforts = listOf(ui("默认（{0}）", effortLabel(inherited)) to "") + availableEfforts.drop(1)
-            choices(menu, efforts, turnOptions.effort) {
-                optionStore.setValue("local.codexChat.effort", it, "")
-                turnOptions = turnOptions.copy(effort = it)
+        modelButton.addActionListener { withModels(::showModelMenu) }
+        fastButton.addActionListener {
+            val enable = fastButton.isSelected
+            withModels {
+                val tier = availableFast ?: return@withModels
+                turnOptions = turnOptions.copy(serviceTier = if (enable) tier else "default")
+                optionStore.setValue("local.codexChat.tier", turnOptions.serviceTier, "")
                 updateOptionLabels()
             }
-            showAbove(menu, modelButton)
-        }
-        fastButton.addActionListener {
-            val tier = availableFast ?: return@addActionListener
-            turnOptions = turnOptions.copy(serviceTier = if (fastButton.isSelected) tier else "default")
-            optionStore.setValue("local.codexChat.tier", turnOptions.serviceTier, "")
-            updateOptionLabels()
         }
         updateOptionLabels()
+    }
+
+    private fun showModelMenu() {
+        val menu = JPopupMenu()
+        val modelOption = currentModel()
+        menu.add(JMenuItem(ui("模型")).apply { isEnabled = false })
+        choices(menu, availableModels.map { it.label to it.id }, turnOptions.model) {
+            optionStore.setValue("local.codexChat.model", it, "")
+            turnOptions = turnOptions.copy(model = it)
+            updateModelSettings()
+        }
+        menu.addSeparator()
+        menu.add(JMenuItem(ui("推理强度")).apply { isEnabled = false })
+        val inherited = defaultEffort(modelOption)
+        val efforts = listOf(ui("默认（{0}）", effortLabel(inherited)) to "") + availableEfforts.drop(1)
+        choices(menu, efforts, turnOptions.effort) {
+            optionStore.setValue("local.codexChat.effort", it, "")
+            turnOptions = turnOptions.copy(effort = it)
+            updateOptionLabels()
+        }
+        showAbove(menu, modelButton)
+    }
+
+    private fun withModels(ready: () -> Unit) {
+        if (loadingModels) return
+        if (session.modelCatalog.isNotEmpty()) {
+            if (modelsVersion != session.modelCatalog) render()
+            ready()
+            return
+        }
+        if (!confirmCodexData(project)) {
+            updateOptionLabels()
+            return
+        }
+        loadingModels = true
+        modelButton.isEnabled = false
+        fastButton.isEnabled = false
+        status.text = ui("正在读取模型列表…")
+        scope.launch {
+            try {
+                session.ensureModels()
+                if (session.modelCatalog.isEmpty()) status.text = ui("无法读取模型列表，请重试。")
+            } catch (error: Exception) {
+                if (error is CancellationException && error !is TimeoutCancellationException) throw error
+                status.text = errorText(error)
+            } finally {
+                loadingModels = false
+                modelButton.isEnabled = true
+                updateOptionLabels()
+            }
+            if (session.modelCatalog.isNotEmpty() && root.isShowing) {
+                render()
+                ready()
+            }
+        }
     }
 
     private fun <T> choices(menu: JPopupMenu, entries: List<Pair<String, T>>, selected: T, choose: (T) -> Unit) {
@@ -773,8 +839,9 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         modelButton.toolTipText = ui("模型 {0} · 推理强度 {1}", model.label, effort)
         val inheritedTier = if (model.id == session.modelDefault || session.modelDefault.isBlank())
             session.tierDefault.ifBlank { model.definition.str("defaultServiceTier") } else model.definition.str("defaultServiceTier")
-        fastButton.isEnabled = availableFast != null
-        fastButton.isSelected = availableFast != null && turnOptions.serviceTier.ifBlank { inheritedTier } == availableFast
+        fastButton.isEnabled = !loadingModels && (availableFast != null || modelsVersion.isEmpty())
+        fastButton.isSelected = if (modelsVersion.isEmpty()) turnOptions.serviceTier in setOf("fast", "priority")
+            else availableFast != null && turnOptions.serviceTier.ifBlank { inheritedTier } == availableFast
         fastButton.toolTipText = if (fastButton.isEnabled) ui("为下一轮启用 Fast 模式，可能增加额度消耗")
             else ui("当前模型未提供 Fast 模式")
     }
@@ -791,7 +858,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         else model.definition.str("defaultReasoningEffort")
 
     private fun submit(steer: Boolean) {
-        if (session.revertingPatch || pendingAttachmentImports > 0) return
+        // 快捷键也必须在改动草稿、移除附件之前检查当前对话能否写入。
+        if (!session.canSendToThread || session.revertingPatch || pendingAttachmentImports > 0) return
         var prompt = composer.text.trim()
         if (prompt.isBlank() && attachments.isEmpty()) return
         if (COMMANDS.contains(prompt)) {
@@ -811,6 +879,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             return
         }
         val modelId = if (steer && session.running) session.activeModel else currentModel().id
+        if (attachments.values.any { it.audio } && session.modelCatalog.isEmpty()) {
+            withModels { status.text = ui("已读取模型列表，请确认后发送。") }
+            return
+        }
         if (attachments.values.any { it.audio } && !session.modelAcceptsAudio(modelId)) {
             status.text = ui("当前模型不支持音频，请切换模型后发送。")
             return
@@ -853,67 +925,28 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     }
 
     private fun showHistory() {
-        if (session.busy || session.queued.isNotEmpty() || historyPopup?.isVisible == true) return
-        if (!confirmCodexData(project)) return
-        val model = DefaultListModel<HistoryOption>().apply { addAll(historyChoices) }
-        val list = object : JBList<HistoryOption>(model) {
-            override fun getPreferredScrollableViewportSize(): Dimension = JBUI.size(440, 240)
-        }.apply { emptyText.text = ui("正在读取任务历史") }
-        ListSpeedSearch.installOn(list)
-        val popup = JBPopupFactory.getInstance().createComponentPopupBuilder(JBScrollPane(list), list)
-            .setTitle(ui("任务历史"))
-            .setFocusable(true)
-            .setRequestFocus(true)
-            .createPopup()
-        fun openSelection() {
-            val choice = list.selectedValue ?: return
-            popup.closeOk(null)
-            session.resume(choice.id, choice.toString())
-        }
-        list.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "openHistory")
-        list.actionMap.put("openHistory", object : AbstractAction() {
-            override fun actionPerformed(event: ActionEvent) = openSelection()
-        })
-        list.addMouseListener(object : MouseAdapter() {
-            override fun mouseClicked(event: MouseEvent) {
-                if (!SwingUtilities.isLeftMouseButton(event) || event.clickCount != 2) return
-                val index = list.locationToIndex(event.point)
-                if (index >= 0 && list.getCellBounds(index, index)?.contains(event.point) == true) openSelection()
-            }
-        })
-        historyPopup = popup
-        popup.showInFocusCenter()
-
+        if (session.busy || session.queued.isNotEmpty() || !confirmCodexData(project)) return
+        // 只切换当前项目工作台里的页面，不让 IDE 按全局焦点决定历史窗口的位置。
+        val opening = !historyPage.isVisible
+        pages.show(root, "history")
+        historyPage.startLoading(opening)
         historyRequest?.cancel()
         historyRequest = scope.launch {
             try {
-                val choices = session.history().mapNotNull { thread ->
-                    val id = thread.str("id").ifBlank { return@mapNotNull null }
-                    val name = thread.str("name").ifBlank { thread.str("preview") }.lineSequence().firstOrNull().orEmpty()
-                    HistoryOption(name.take(100), id)
-                }
-                historyChoices = choices
-                if (!popup.isVisible) return@launch
-                list.emptyText.text = ui("当前项目没有已保存的 Codex 任务")
-                list.repaint()
-                if (model.size() == choices.size && choices.indices.all { model[it] == choices[it] }) return@launch
-                val selectedId = list.selectedValue?.id
-                model.clear()
-                model.addAll(choices)
-                if (choices.isNotEmpty()) list.selectedIndex = choices.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+                val threads = session.history()
+                if (isActive) historyPage.display(threads)
             } catch (error: Exception) {
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
-                if (!popup.isVisible) return@launch
-                val message = ui("{0}失败。 {1}", ui("读取历史"), errorText(error))
-                if (model.isEmpty) {
-                    list.emptyText.text = message.take(96)
-                    list.repaint()
-                } else {
-                    status.text = message.take(96)
-                    status.toolTipText = message
-                }
+                if (isActive) historyPage.showError(errorText(error))
             }
         }
+    }
+
+    private fun showChat() {
+        if (!historyPage.isVisible) return
+        historyRequest?.cancel()
+        pages.show(root, "chat")
+        composer.requestFocusInWindow()
     }
 
     private fun showMcp() {
@@ -996,10 +1029,13 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     )
 
     private fun renderControls() {
-        if (header.text != session.title) {
-            header.text = session.title
-            header.toolTipText = session.title
+        val heading = if (session.historyLoading) session.status else session.title
+        if (header.text != heading) {
+            header.text = heading
+            header.toolTipText = heading
         }
+        notice.update(session.historyIssue, session.composerError, session.historyLoading)
+        emptyTaskActions.isVisible = !session.hasThread && session.canSendToThread && !session.running
         account.text = session.accounts
         renderStatus()
         if (session.running && !waitTimer.isRunning) waitTimer.start()
@@ -1007,6 +1043,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         usage.text = session.tokenUsage
         newChat.isEnabled = !session.busy && session.queued.isEmpty()
         history.isEnabled = !session.busy && session.queued.isEmpty()
+        if (!history.isEnabled && historyPage.isVisible) showChat()
         val busyHint = if (session.running) ui("当前轮次正在运行") else ui("新任务")
         newChat.toolTipText = busyHint
         history.toolTipText = if (session.running) ui("当前轮次正在运行，完成后可切换历史任务") else ui("任务历史")
@@ -1098,13 +1135,15 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             else -> ui("排队")
         }
         send.toolTipText = when {
+            !session.canSendToThread -> if (session.historyLoading) session.status else session.historyIssue?.message.toString()
             primaryStop -> ui("停止 Codex")
             session.canSteer -> ui("Enter 排队 · Ctrl+Enter 插入本轮 · Shift+Enter 换行")
             session.running -> ui("Enter 排队 · Shift+Enter 换行")
             else -> ui("Enter 发送 · Shift+Enter 换行")
         }
         insert.isVisible = session.canInsertNow && !ctrlDown && !primaryStop
-        send.isEnabled = if (primaryStop) session.canStop else !session.revertingPatch && pendingAttachmentImports == 0
+        send.isEnabled = if (primaryStop) session.canStop
+            else session.canSendToThread && !session.revertingPatch && pendingAttachmentImports == 0
         insert.isEnabled = pendingAttachmentImports == 0
         stop.isVisible = session.running && !primaryStop
         stop.isEnabled = session.canStop
@@ -1116,7 +1155,6 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         renderedEntries = entries
         renderedReviews = session.reviewDiffs
         renderedBusy = session.busy
-        emptyTaskActions.isVisible = entries.isEmpty() && !session.running
         val retained = HashSet<String>()
         var layoutChanged = false
         var row = 1 // 空任务入口固定在消息流顶部。
@@ -1278,13 +1316,15 @@ internal class ChatPanel(private val project: Project, private val session: Chat
 
     override fun dispose() {
         contextPopup?.cancel()
-        historyPopup?.cancel()
         mcpPopup?.cancel()
         waitTimer.stop()
         renderTimer.stop()
         scope.cancel()
         attachments.values.forEach(::discardClipboardCopy)
-        if (session.view === this) session.view = null
+        if (session.view === this) {
+            session.view = null
+            session.windowVisibilityChanged(false)
+        }
     }
 
     companion object {
@@ -1295,13 +1335,53 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     }
 }
 
+internal class ComposerNotice(retry: () -> Unit, fork: () -> Unit) : JPanel(BorderLayout(JBUI.scale(7), 0)) {
+    private val message = JBTextArea().apply {
+        isEditable = false
+        isOpaque = false
+        lineWrap = true
+        wrapStyleWord = true
+        font = workbenchFont()
+        border = JBUI.Borders.empty()
+    }
+    private val reconnect = chatButton().apply { addActionListener { retry() } }
+    private val branch = chatButton().apply { addActionListener { fork() } }
+    private val actions = JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(2))).apply {
+        isOpaque = false
+        add(reconnect)
+        add(branch)
+    }
+
+    init {
+        isOpaque = false
+        isVisible = false
+        border = JBUI.Borders.compound(JBUI.Borders.customLine(chatOutline, 0, 0, 1, 0), JBUI.Borders.empty(5, 7, 5, 7))
+        add(JBLabel(AllIcons.General.Warning).apply { verticalAlignment = SwingConstants.TOP }, BorderLayout.WEST)
+        add(message, BorderLayout.CENTER)
+        add(actions, BorderLayout.SOUTH)
+    }
+
+    fun update(issue: HistoryIssue?, error: WorkbenchText?, loading: Boolean) {
+        val text = (error ?: issue?.message)?.toString()
+        isVisible = text != null && !loading
+        if (text == null || loading) return
+        if (message.text != text) message.text = text
+        message.foreground = if (error == null && issue?.readOnly == true) JBColor(0x805709, 0xF2C774)
+            else JBColor(0xAF2525, 0xFF9999)
+        actions.isVisible = issue != null
+        reconnect.text = if (issue?.readOnly == true) ui("重试连接") else ui("重试")
+        branch.text = ui("在新分支中继续")
+        branch.isVisible = issue?.readOnly == true
+    }
+}
+
 private fun row(vararg components: JComponent) = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(2))).apply {
     isOpaque = false
     components.forEach(::add)
     alignmentX = Component.LEFT_ALIGNMENT
 }
 
-private val chatBackground = JBColor(0xFDFDFE, 0x1D1E23)
+internal val chatBackground = JBColor(0xFDFDFE, 0x1D1E23)
 internal val chatSurface = JBColor(0xFAF9FD, 0x27252D)
 internal val chatSelection = JBColor(0xECE7F8, 0x3C354D)
 internal val chatOutline = JBColor(0xDED9E7, 0x403D49)

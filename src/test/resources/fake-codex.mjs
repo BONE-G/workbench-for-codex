@@ -2,6 +2,7 @@ import readline from "node:readline";
 
 const input = readline.createInterface({input: process.stdin});
 let turn = null;
+let occupied = true;
 
 function reply(id, result) {
   process.stdout.write(JSON.stringify({id, result}) + "\n");
@@ -23,6 +24,30 @@ input.on("line", (line) => {
       break;
     case "thread/start":
       reply(id, {thread: {id: "fixture-thread", turns: []}, model: "fixture-model"});
+      break;
+    case "thread/resume": {
+      const threadId = params.threadId;
+      if (threadId === "denied") reject(id, "permission denied");
+      else if ((threadId === "shared" && occupied) || threadId === "legacy") {
+        reject(id, `thread ${threadId} already has an active writer`);
+      } else reply(id, {thread: {id: threadId, turns: [], status: {type: "idle"}}});
+      break;
+    }
+    case "thread/read": {
+      const turns = params.includeTurns ? [{id: "full", items: []}] : [];
+      reply(id, {thread: {id: params.threadId, name: "Shared history", turns, status: {type: "notLoaded"}}});
+      break;
+    }
+    case "thread/turns/list":
+      if (params.threadId === "legacy") reject(id, "unsupported pagination");
+      else if (params.sortDirection !== "desc" || params.itemsView !== "full") reject(id, "expected full items");
+      else {
+        reply(id, {data: [
+          {id: "new", items: [{id: "answer", type: "agentMessage", text: "Latest answer"}]},
+          {id: "old", items: [{id: "question", type: "userMessage", content: [{type: "text", text: "Earlier question"}]}]},
+        ]});
+        occupied = false;
+      }
       break;
     case "turn/start":
       if (turn !== null) {

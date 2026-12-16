@@ -16,6 +16,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.Job
@@ -24,6 +25,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -78,12 +80,14 @@ class CodexInlineCompletion : InlineCompletionProvider {
 }
 
 @Service(Service.Level.PROJECT)
-internal class InlineCodexSession(private val project: Project) : Disposable {
+internal class InlineCodexSession(private val project: Project, private val scope: CoroutineScope) : Disposable {
     private val lock = Mutex()
     private val request = AtomicReference<Job?>()
     @Volatile private var client: CodexClient? = null
+    private var idleRelease: Job? = null
 
     suspend fun suggest(prompt: String): String = lock.withLock {
+        idleRelease?.cancel()
         coroutineScope {
             val job = currentCoroutineContext().job
             request.set(job)
@@ -92,6 +96,17 @@ internal class InlineCodexSession(private val project: Project) : Disposable {
                 else complete(prompt)
             } finally {
                 request.compareAndSet(job, null)
+                // 续写进程独立于聊天窗口，只在连续输入期间复用。
+                val idle = client
+                if (idle != null) idleRelease = scope.launch {
+                    delay(CODEX_IDLE_TIMEOUT_MS.toLong())
+                    lock.withLock {
+                        if (client === idle) {
+                            client = null
+                            idle.close()
+                        }
+                    }
+                }
             }
         }
     }
@@ -143,5 +158,10 @@ internal class InlineCodexSession(private val project: Project) : Disposable {
         }
     }
 
-    override fun dispose() { cancelSuggestion(); client?.close(); client = null }
+    override fun dispose() {
+        idleRelease?.cancel()
+        cancelSuggestion()
+        client?.close()
+        client = null
+    }
 }

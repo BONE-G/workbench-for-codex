@@ -56,6 +56,7 @@ internal class AttachmentPicker(
     private val anchor: JComponent,
     width: Int,
     height: Int,
+    private val pasteScreenshot: () -> Unit,
     private val attach: (Attachment) -> Unit,
 ) : Disposable {
     private enum class Page(private val key: String) {
@@ -219,6 +220,10 @@ internal class AttachmentPicker(
                 val rows = mutableListOf(
                     Item(ui("文件和目录"), icon = AllIcons.Nodes.Folder, hint = "›", activate = { navigate(Page.FILES) }),
                     Item(ui("技能"), icon = AllIcons.Actions.GroupBy, hint = "›", activate = { navigate(Page.SKILLS) }),
+                    Item(ui("粘贴截图"), icon = AllIcons.Actions.MenuPaste, activate = {
+                        popup?.cancel()
+                        pasteScreenshot()
+                    }),
                     Item(ui("图片…"), icon = AllIcons.FileTypes.Image, activate = { browse(Browse.IMAGES) }),
                     Item(ui("音频…"), icon = AllIcons.Actions.ListFiles, activate = { browse(Browse.AUDIO) }),
                 )

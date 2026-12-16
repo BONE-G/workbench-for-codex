@@ -1,6 +1,9 @@
 package local.androidstudio.codexchat
 
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.project.DumbAwareAction
 import java.awt.Image
 import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.DataFlavor
@@ -16,6 +19,35 @@ import javax.imageio.ImageIO
 import javax.swing.ImageIcon
 import javax.swing.JComponent
 import javax.swing.TransferHandler
+
+// Studio 的编辑器粘贴动作只取文本，纯截图不会经过 Swing 的 TransferHandler。
+// 只为输入框中的图片启用本动作，普通文本仍交给 IDE 处理。
+internal class PasteScreenshotAction(
+    private val clipboard: Clipboard,
+    val paste: () -> Unit,
+) : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+
+    fun canPaste(): Boolean = try {
+        clipboard.isDataFlavorAvailable(DataFlavor.imageFlavor)
+    } catch (_: IllegalStateException) {
+        false
+    }
+
+    override fun update(event: AnActionEvent) {
+        event.presentation.isEnabled = canPaste()
+    }
+
+    override fun actionPerformed(event: AnActionEvent) = paste()
+}
+
+internal fun readClipboardImage(clipboard: Clipboard): Image {
+    val contents = clipboard.getContents(null)
+    check(contents != null && contents.isDataFlavorSupported(DataFlavor.imageFlavor)) {
+        ui("剪贴板中没有图片，请先截图再粘贴。")
+    }
+    return contents.getTransferData(DataFlavor.imageFlavor) as? Image ?: error(ui("无法读取剪贴板图片"))
+}
 
 internal class MediaTransferHandler(
     private val textTransfer: TransferHandler?,

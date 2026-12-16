@@ -1,7 +1,7 @@
 <idea-plugin require-restart="true" url="https://github.com/BONE-G/workbench-for-codex">
   <id>local.androidstudio.codexchat</id>
   <name>Workbench for Codex</name>
-  <version>0.5.3</version>
+  <version>0.5.7</version>
   <vendor>BONE-G</vendor>
   <resource-bundle>messages.CodexWorkbenchBundle</resource-bundle>
   <idea-version since-build="262" until-build="262.*"/>
@@ -21,6 +21,10 @@
   ]]></description>
   <change-notes><![CDATA[
     <ul>
+      <li>Start Codex on demand. Release hidden, idle chats and unused inline completion processes after two minutes, then restore conversations when you return.</li>
+      <li>Read conversations open in another window. Reconnect or continue in a new branch from the composer without losing your draft.</li>
+      <li>Browse and search project history inside the current workbench. Open a task with a click or Enter, or return to your draft with Escape.</li>
+      <li>Paste screenshots into the composer with the IDE paste shortcut or select Paste screenshot from the attachment menu.</li>
       <li>Restore the workbench when a project reopens if it was visible when the project closed.</li>
       <li>Remember the selected task mode, access, model, reasoning effort and Fast preference for each project.</li>
       <li>Render conversation history independently of IDE indexing and open verified project links in the editor.</li>

@@ -1,20 +1,39 @@
 package local.androidstudio.codexchat
 
 import com.google.gson.JsonObject
+import com.intellij.ide.util.PropertiesComponent
+import com.intellij.openapi.actionSystem.CustomShortcutSet
+import com.intellij.openapi.actionSystem.KeyboardShortcut
+import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.openapi.editor.EditorModificationUtil
+import com.intellij.openapi.project.Project
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.awt.datatransfer.Transferable
+import java.awt.datatransfer.UnsupportedFlavorException
+import java.awt.event.ActionEvent
+import java.awt.event.KeyEvent
 import java.awt.image.BufferedImage
 import java.io.File
 import java.io.StringWriter
+import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
 import javax.imageio.ImageIO
+import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JList
+import javax.swing.JPanel
+import javax.swing.JScrollPane
 import javax.swing.JTextArea
+import javax.swing.KeyStroke
+import javax.swing.SwingUtilities
+import javax.swing.Timer
 import javax.swing.TransferHandler
 import javax.swing.text.html.HTML
 import javax.swing.text.html.HTMLEditorKit
@@ -31,6 +50,8 @@ fun main(args: Array<String>) = runBlocking {
     checkReviewTurnIdentity()
     checkApprovalReview()
     checkAttachments()
+    checkTaskHistoryPanel()
+    checkComposerNotice()
     checkHistoryMarkdown(sandbox)
     checkMediaTransfer(staging)
     checkPrivacy(staging, sandbox)
@@ -106,6 +127,77 @@ private fun checkTurnPreferences(project: Path) {
     val fallback = loadTurnOptions("obsolete", saved::get)
     check(fallback.forModel(capable).serviceTier == "default" && fallback.mode == ChatMode.AGENT && fallback.access == AccessMode.WORKSPACE)
     println("Project preferences, local access choice, read-only tasks and overriding historical defaults passed")
+}
+
+private fun checkTaskHistoryPanel() = SwingUtilities.invokeAndWait {
+    val opened = mutableListOf<Pair<String, String>>()
+    var returned = false
+    val history = TaskHistoryPanel("Sample", { returned = true }, {}) { id, title -> opened.add(id to title) }
+    val other = TaskHistoryPanel("Other", {}, {}) { _, _ -> error("Opened a task in another project") }
+    val first = json("id" to "first", "name" to "修复界面", "updatedAt" to 1_700_000_000)
+    val second = json("id" to "second", "preview" to "检查 @[View.kt](file:///D:/Project/View.kt)\n其他文字")
+    history.startLoading(true)
+    history.display(listOf(first, second, json("name" to "missing id")))
+    val list = history.components.filterIsInstance<JScrollPane>().single().viewport.view as JList<*>
+    check(list.model.size == 2 && list.selectedIndex == 0)
+    check(history.search.parent != null && SwingUtilities.isDescendingFrom(list, history))
+    check(SwingUtilities.getWindowAncestor(list) == null)
+
+    val down = history.search.inputMap.get(KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, 0))
+    history.search.actionMap.get(down).actionPerformed(ActionEvent(history.search, ActionEvent.ACTION_PERFORMED, "down"))
+    history.startLoading(false)
+    check(list.selectedValue.toString() == "检查 View.kt")
+    history.display(listOf(second, first))
+    history.search.postActionEvent()
+    check(opened.single() == ("second" to "检查 View.kt"))
+    history.search.text = "VIEw.KT"
+    check(list.model.size == 1)
+    history.search.text = "不存在"
+    history.search.postActionEvent()
+    check(list.model.size == 0 && opened.size == 1)
+    history.search.text = "修复"
+    history.startLoading(false)
+    history.showError("offline")
+    history.refreshLanguage()
+    check(history.search.text == "修复" && list.model.size == 1)
+    history.search.postActionEvent()
+    check(opened.last() == ("first" to "修复界面"))
+    other.startLoading(true)
+    other.display(emptyList())
+    check(list.model.size == 1 && other.search.text.isEmpty())
+
+    history.startLoading(true)
+    check(history.search.text.isEmpty() && list.model.size == 2)
+    val escape = history.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).get(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0))
+    history.actionMap.get(escape).actionPerformed(ActionEvent(history, ActionEvent.ACTION_PERFORMED, "back"))
+    check(returned && opened.size == 2)
+    println("Embedded task history, keyboard navigation, search, project isolation, cache, refresh and back passed")
+}
+
+private fun checkComposerNotice() = SwingUtilities.invokeAndWait {
+    var retries = 0
+    var forks = 0
+    val notice = ComposerNotice({ retries++ }, { forks++ })
+    val issue = HistoryIssue("shared", WorkbenchText("Another writer"), readOnly = true)
+    notice.update(issue, null, false)
+    val message = notice.components.filterIsInstance<JTextArea>().single()
+    val actions = notice.components.filterIsInstance<JPanel>().single()
+    val buttons = actions.components.filterIsInstance<JButton>()
+    check(notice.isVisible && message.text == "Another writer" && !message.isEditable)
+    check(buttons.size == 2 && buttons.all { it.isVisible } && retries == 0 && forks == 0)
+    actions.setSize(buttons.maxOf { it.preferredSize.width } + 16, 1)
+    actions.setSize(actions.width, actions.preferredSize.height)
+    actions.doLayout()
+    check(buttons.last().y > buttons.first().y && buttons.all { it.y + it.height <= actions.height })
+    buttons.forEach { it.doClick(0) }
+    check(retries == 1 && forks == 1)
+    notice.update(issue.copy(readOnly = false), null, false)
+    check(buttons.first().isVisible && !buttons.last().isVisible)
+    notice.update(null, WorkbenchText("Send failed"), false)
+    check(message.text == "Send failed" && !actions.isVisible)
+    notice.update(null, null, false)
+    check(!notice.isVisible)
+    println("Composer errors, retry and explicit fork controls passed")
 }
 
 private suspend fun checkHistoryMarkdown(workspace: Path) {
@@ -216,6 +308,11 @@ private fun checkTurnSettings(project: Path) {
 
 private fun checkLocalization() {
     check(workbenchMessage(Locale.ENGLISH, "发送") == "Send")
+    check(workbenchMessage(Locale.ENGLISH, "粘贴截图") == "Paste screenshot")
+    check(workbenchMessage(Locale.ENGLISH, "搜索历史任务") == "Search task history")
+    check(workbenchMessage(Locale.ENGLISH, "重试连接") == "Reconnect")
+    check(workbenchMessage(Locale.ENGLISH, "正在载入任务 {0}", "Task") == "Loading task Task")
+    check(workbenchMessage(Locale.CHINA, "没有匹配的任务") == "没有匹配的任务")
     check(workbenchMessage(Locale.CHINA, "发送") == "发送")
     check(workbenchMessage(Locale.JAPAN, "恢复…") == "Restore…")
     check(workbenchMessage(Locale.ENGLISH, "附件 {0}", 3) == "Attachments 3")
@@ -314,9 +411,37 @@ private fun checkMediaTransfer(staging: Path) {
     fun transfer(flavor: DataFlavor, value: Any) = object : Transferable {
         override fun getTransferDataFlavors(): Array<DataFlavor> = arrayOf(flavor)
         override fun isDataFlavorSupported(requested: DataFlavor) = requested == flavor
-        override fun getTransferData(requested: DataFlavor): Any = value
+        override fun getTransferData(requested: DataFlavor): Any =
+            if (isDataFlavorSupported(requested)) value else throw UnsupportedFlavorException(requested)
     }
     val screenshot = transfer(DataFlavor.imageFlavor, pixels)
+    // 纯截图没有文本。用独立剪贴板走 IDE 的快捷键动作，不读写用户的系统剪贴板。
+    check(EditorModificationUtil.getStringContent(screenshot) == null)
+    val clipboard = Clipboard("test")
+    val key = KeyStroke.getKeyStroke(KeyEvent.VK_V, KeyEvent.CTRL_DOWN_MASK)
+    val pasted = mutableListOf<Attachment>()
+    val action = PasteScreenshotAction(clipboard) {
+        pasted.add(saveClipboardImage(readClipboardImage(clipboard), staging.resolve("clipboard")))
+    }
+    action.registerCustomShortcutSet(CustomShortcutSet(key), editor)
+    val registered = ActionUtil.getActions(editor).filterIsInstance<PasteScreenshotAction>().single()
+    check(KeyboardShortcut(key, null) in registered.shortcutSet.shortcuts)
+    clipboard.setContents(StringSelection("普通文字"), null)
+    check(!registered.canPaste() && runCatching { readClipboardImage(clipboard) }.isFailure)
+    editor.text = "已有草稿"
+    clipboard.setContents(screenshot, null)
+    check(registered.canPaste())
+    registered.paste()
+    check(editor.text == "已有草稿" && pasted.size == 1)
+    val attachment = pasted.single()
+    check(ImageIO.read(File(attachment.path)).getRGB(2, 1) == 0x6B3B5FC9)
+    val input = composeInput("", pasted).objects()
+    check(input.single { it.str("type") == "localImage" }.str("path") == attachment.path)
+    discardClipboardCopy(attachment)
+    action.unregisterCustomShortcutSet(editor)
+    check(action !in ActionUtil.getActions(editor))
+    editor.text = ""
+    println("IDE screenshot paste action, draft preservation, image-only input and text fallback passed")
     val support = TransferHandler.TransferSupport(editor, screenshot)
     check(handler.canImport(support) && handler.importData(support))
     val saved = checkNotNull(image)
@@ -336,6 +461,16 @@ private fun checkMediaTransfer(staging: Path) {
 private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000) {
     val server = source.resolve("src/test/resources/fake-codex.mjs")
     CodexClient.connect(listOf("node", server.toString()), cwd).use { client ->
+        val preview = client.loadThreadHistory("shared")
+        check(preview.readOnly && preview.response.obj("thread").str("name") == "Shared history")
+        val turns = preview.response.obj("thread").arr("turns").objects()
+        check(turns.map { it.str("id") } == listOf("old", "new"))
+        check(turns.last().arr("items").objects().single().str("text") == "Latest answer")
+        check(!client.loadThreadHistory("shared").readOnly)
+        val legacy = client.loadThreadHistory("legacy")
+        check(legacy.readOnly && legacy.response.obj("thread").arr("turns").objects().single().str("id") == "full")
+        check(runCatching { client.loadThreadHistory("denied") }.exceptionOrNull()?.message == "permission denied")
+        println("Writer conflict, ordered read-only history, reconnect, legacy fallback and unrelated errors passed")
         val thread = client.request("thread/start").obj("thread").str("id")
         check(thread == "fixture-thread")
         val first = client.request("turn/start", json("threadId" to thread, "input" to composeInput("first", emptyList())))
@@ -356,8 +491,62 @@ private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000)
         check(client.events.receive().method == "serverRequest/resolved")
         client.request("turn/interrupt", json("threadId" to thread, "turnId" to turn))
         check(client.events.receive().params.obj("turn").str("status") == "interrupted")
+        checkWorkbenchIdle(this, client)
     }
     println("Ordered stdio events, same-turn steering, invalid turn, scoped approval and interrupt passed")
+}
+
+@Suppress("OVERRIDE_DEPRECATION")
+private fun checkWorkbenchIdle(scope: CoroutineScope, client: CodexClient) = SwingUtilities.invokeAndWait {
+    // 独立测试进程只提供空项目设置，不读取开发者的最近对话和登录状态。
+    val settings = object : PropertiesComponent() {
+        override fun isValueSet(name: String) = false
+        override fun getValue(name: String): String? = null
+        override fun getValues(name: String): Array<String>? = null
+        override fun getList(name: String): List<String>? = null
+        override fun updateValue(name: String, value: Boolean) = false
+        override fun unsetValue(name: String) = Unit
+        override fun setValue(name: String, value: String?) = Unit
+        override fun setValue(name: String, value: String?, defaultValue: String?) = Unit
+        override fun setValue(name: String, value: Float, defaultValue: Float) = Unit
+        override fun setValue(name: String, value: Boolean, defaultValue: Boolean) = Unit
+        override fun setValue(name: String, value: Int, defaultValue: Int) = Unit
+        override fun setValues(name: String, values: Array<out String>?) = Unit
+        override fun setList(name: String, values: Collection<String>?) = Unit
+    }
+    val type = Project::class.java
+    val project = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
+        when (method.name) {
+            "getService" -> settings
+            "isDisposed" -> false
+            else -> error(method.name)
+        }
+    } as Project
+    val session = ChatSession(project, scope)
+    fun field(name: String) = session.javaClass.getDeclaredField(name).apply { isAccessible = true }
+    val timer = field("idleTimer").get(session) as Timer
+    try {
+        session.windowVisibilityChanged(true)
+        check(!session.connected && !timer.isRunning)
+        field("client").set(session, client)
+        session.windowVisibilityChanged(false)
+        check(timer.isRunning && timer.initialDelay == 120_000 && !timer.isRepeats)
+        session.windowVisibilityChanged(true)
+        check(!timer.isRunning && client.alive)
+        for (flag in listOf("starting", "serverActive", "stopping", "historyLoading", "revertingPatch", "signingIn")) {
+            field(flag).setBoolean(session, true)
+            session.windowVisibilityChanged(false)
+            check(!timer.isRunning && client.alive)
+            field(flag).setBoolean(session, false)
+            session.windowVisibilityChanged(true)
+        }
+        session.windowVisibilityChanged(false)
+        timer.actionListeners.single().actionPerformed(ActionEvent(timer, 0, "timeout"))
+        check(!session.connected && !client.alive)
+    } finally {
+        session.dispose()
+    }
+    println("Lazy workbench, hidden idle timeout, reopen and busy safeguards passed")
 }
 
 private fun checkRevert(directory: Path) {
