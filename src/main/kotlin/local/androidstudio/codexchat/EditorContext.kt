@@ -2,6 +2,7 @@ package local.androidstudio.codexchat
 
 import com.google.gson.JsonArray
 import com.intellij.ide.util.PropertiesComponent
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
@@ -136,6 +137,7 @@ class CodexSettingsPage : SearchableConfigurable {
     private var field: JBTextField? = null
     private var inline: JBCheckBox? = null
     private var language: ComboBox<WorkbenchLanguage>? = null
+    private var fontSettings: WorkbenchFontPanel? = null
     private var commitSettings: CommitGenerationSettings? = null
     private var refreshLabels: (() -> Unit)? = null
     override fun getId() = SETTINGS_ID
@@ -162,6 +164,7 @@ class CodexSettingsPage : SearchableConfigurable {
         languages.name = "workbenchLanguage"
         val languageLabel = JBLabel().apply { labelFor = languages }
         val languageHelp = JBLabel()
+        val fontOptions = WorkbenchFontPanel().also { fontSettings = it }
         val commitOptions = CommitGenerationSettings().also { commitSettings = it }
         val settings = JPanel().apply {
             layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
@@ -177,6 +180,8 @@ class CodexSettingsPage : SearchableConfigurable {
             })
             add(languageHelp)
             add(javax.swing.Box.createVerticalStrut(JBUI.scale(12)))
+            add(fontOptions)
+            add(javax.swing.Box.createVerticalStrut(JBUI.scale(12)))
             add(inlineOption)
             add(inlineHelp)
             add(inlinePause)
@@ -188,6 +193,7 @@ class CodexSettingsPage : SearchableConfigurable {
             intro.text = ui("Codex 可执行文件")
             executableHelp.text = ui("留空时从 PATH 或 Studio 已安装的 Codex 代理查找。")
             languageLabel.text = ui("语言")
+            fontOptions.refreshLabels()
             languageHelp.text = ui("点击应用后，工作台立即切换语言。")
             inlineOption.text = ui("启用编辑器行内代码补全")
             inlineHelp.text = ui("停下输入后，Codex 读取光标附近的代码并显示灰色建议。按 Tab 接受。")
@@ -207,6 +213,7 @@ class CodexSettingsPage : SearchableConfigurable {
             (inline?.isSelected == true) != (settings.getBoolean(INLINE_KEY, false) &&
                 settings.getBoolean(INLINE_DATA_CONSENT, false)) ||
             (language?.selectedItem ?: workbenchLanguage()) != workbenchLanguage() ||
+            fontSettings?.let { it.snapshot() != WorkbenchFontSettings.read(settings) } == true ||
             commitSettings?.isModified(settings) == true
     }
     override fun reset() {
@@ -214,6 +221,7 @@ class CodexSettingsPage : SearchableConfigurable {
         field?.text = settings.getValue(EXECUTABLE_KEY).orEmpty()
         inline?.isSelected = settings.getBoolean(INLINE_KEY, false) && settings.getBoolean(INLINE_DATA_CONSENT, false)
         language?.selectedItem = workbenchLanguage()
+        fontSettings?.restore(WorkbenchFontSettings.read(settings))
         commitSettings?.reset()
     }
     override fun apply() {
@@ -236,6 +244,12 @@ class CodexSettingsPage : SearchableConfigurable {
         settings.setValue(INLINE_KEY, enableInline, false)
         settings.setValue(INLINE_DATA_CONSENT, enableInline, false)
         commitSettings?.save()
+        val font = fontSettings?.snapshot()
+        if (font != null && font != WorkbenchFontSettings.read(settings)) {
+            font.save(settings)
+            ApplicationManager.getApplication().messageBus
+                .syncPublisher(WorkbenchFontListener.TOPIC).fontChanged()
+        }
         (language?.selectedItem as? WorkbenchLanguage)?.let(::applyWorkbenchLanguage)
         refreshLabels?.invoke()
     }
@@ -243,6 +257,7 @@ class CodexSettingsPage : SearchableConfigurable {
         field = null
         inline = null
         language = null
+        fontSettings = null
         commitSettings = null
         refreshLabels = null
     }

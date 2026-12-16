@@ -8,7 +8,6 @@ import com.intellij.util.ui.UIUtil
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
-import java.awt.Font
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JPanel
@@ -121,7 +120,7 @@ internal class ToolOutputCard : JPanel(BorderLayout()) {
         if (scroll == null) {
             val text = JBTextArea(8, 32).apply {
                 isEditable = false
-                font = Font(Font.MONOSPACED, Font.PLAIN, workbenchFont().size)
+                useWorkbenchFont(WorkbenchFontStyle.CODE)
                 border = JBUI.Borders.empty(6, 8)
                 accessibleContext.accessibleName = ui("工具输出")
             }

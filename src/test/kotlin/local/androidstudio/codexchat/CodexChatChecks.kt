@@ -27,6 +27,7 @@ import java.util.Locale
 import javax.imageio.ImageIO
 import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JEditorPane
 import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JScrollPane
@@ -53,6 +54,7 @@ fun main(args: Array<String>) = runBlocking {
     checkTaskHistoryPanel()
     checkComposerNotice()
     checkHistoryMarkdown(sandbox)
+    checkWorkbenchLayout(this)
     checkMediaTransfer(staging)
     checkPrivacy(staging, sandbox)
     checkCommandTitles()
@@ -242,6 +244,137 @@ private suspend fun checkHistoryMarkdown(workspace: Path) {
     println("History Markdown, Chinese lists, code blocks and project-only links passed")
 }
 
+@Suppress("OVERRIDE_DEPRECATION")
+private class TestSettings : PropertiesComponent() {
+    private val values = mutableMapOf<String, String>()
+    override fun isValueSet(name: String) = name in values
+    override fun getValue(name: String) = values[name]
+    override fun unsetValue(name: String) { values.remove(name) }
+    override fun setValue(name: String, value: String?) {
+        if (value == null) unsetValue(name) else values[name] = value
+    }
+    override fun setValue(name: String, value: String?, defaultValue: String?) =
+        setValue(name, value.takeUnless { it == defaultValue })
+    override fun setValue(name: String, value: Boolean, defaultValue: Boolean) =
+        setValue(name, value.toString(), defaultValue.toString())
+    override fun setValue(name: String, value: Int, defaultValue: Int) =
+        setValue(name, value.toString(), defaultValue.toString())
+    override fun setValue(name: String, value: Float, defaultValue: Float) = Unit
+    override fun updateValue(name: String, value: Boolean) = false
+    override fun getValues(name: String): Array<String>? = null
+    override fun getList(name: String): List<String>? = null
+    override fun setValues(name: String, values: Array<out String>?) = Unit
+    override fun setList(name: String, values: Collection<String>?) = Unit
+}
+
+private suspend fun checkWorkbenchLayout(scope: CoroutineScope) {
+    val longName = "longIdentifier".repeat(9)
+    val code = "if (isCircle() || (isEllipse() && $longName)) drawOutline()"
+    val source = """
+        核对了 **图形 SDK、项目中的 SO 源码以及原版源码**，确认两边实现了一致的逻辑。
+
+        ```kotlin
+        $code
+        ```
+
+        行内代码 `$longName` 和 [链接](https://example.invalid/).
+
+        | 模式 | 位置 |
+        | --- | --- |
+        | 圆形 | $longName |
+    """.trimIndent()
+    val renderer = WorkbenchMarkdown()
+    val rendered = try {
+        checkNotNull(withTimeout(10000) { renderer.render(source) })
+    } finally {
+        renderer.dispose()
+    }
+    check(rendered.snippet?.trim() == code)
+    SwingUtilities.invokeAndWait {
+        val settings = TestSettings()
+        val system = WorkbenchFontSettings.read(settings)
+        check(!system.custom && system.resolve() == workbenchFont())
+        val custom = system.copy(custom = true, family = "Dialog", size = 19)
+        custom.save(settings)
+        check(WorkbenchFontSettings.read(settings) == custom)
+        custom.copy(custom = false).save(settings)
+        check(WorkbenchFontSettings.read(settings) == custom.copy(custom = false))
+        val panel = WorkbenchFontPanel()
+        panel.refreshLabels()
+        panel.restore(custom)
+        check(panel.snapshot() == custom) { panel.snapshot() }
+        panel.restore(system)
+        check(panel.snapshot() == system)
+
+        val document = rendered.document
+        val original = document.getText(0, document.length)
+        check(code in original && longName in original)
+        val pane = JEditorPane().apply {
+            editorKit = HTMLEditorKit()
+            putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
+            useWorkbenchFont()
+            isEditable = false
+            this.document = rendered.document
+        }
+        val draft = JTextArea("保留草稿").apply {
+            useWorkbenchFont()
+            select(2, 4)
+        }
+        val button = chatButton("发送", primary = true)
+        val actions = ComposerActions(chatButton("＋"), chatButton("当前文件"), chatButton("插入本轮"), chatButton("停止"), button)
+        val root = JPanel().apply {
+            add(pane)
+            add(draft)
+            add(actions)
+        }
+        for (size in listOf(13, 19, 26, 32, 16)) {
+            val font = custom.copy(size = size).resolve()
+            refreshWorkbenchFonts(root, font)
+            check(pane.font == font && draft.font == font && button.font == font)
+            check(draft.selectedText == "草稿" && draft.text == "保留草稿")
+            check(button.preferredSize.height >= button.getFontMetrics(font).height + button.insets.top + button.insets.bottom)
+            for (width in listOf(655, 260, 428)) {
+                actions.setSize(width, 1)
+                actions.setSize(width, actions.preferredSize.height)
+                actions.doLayout()
+                for ((index, item) in actions.components.withIndex()) {
+                    check(actions.bounds.contains(item.bounds)) { "Action ${item.bounds} outside ${actions.bounds}" }
+                    check(actions.components.take(index).none { it.bounds.intersects(item.bounds) })
+                }
+                pane.fitTextWidth(width)
+                pane.setSize(width, pane.preferredSize.height)
+                check(pane.minimumSize.width <= width)
+                for (offset in original.indices) {
+                    if (original[offset].isWhitespace()) continue
+                    val rect = pane.modelToView2D(offset)
+                    check(rect.x >= 0 && rect.x < width && rect.maxY <= pane.height) {
+                        "Clipped text at $offset, width $width, size $size, bounds $rect, height ${pane.height}"
+                    }
+                }
+            }
+        }
+        refreshWorkbenchFonts(root, system.resolve())
+        check(pane.font == workbenchFont() && document.getText(0, document.length) == original)
+
+        val type = Project::class.java
+        val project = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ -> error(method.name) } as Project
+        val transcript = Transcript()
+        val card = MessageCard(ChatEntry("user", "user", WorkbenchText("你"), longName.repeat(3)), project, scope, {}, {})
+        transcript.add(card)
+        val viewport = javax.swing.JViewport().apply { view = transcript }
+        val heights = listOf(620, 280, 620).map { width ->
+            viewport.setSize(width, 400)
+            val height = transcript.preferredSize.height
+            transcript.setSize(width, height)
+            transcript.doLayout()
+            check(card.width <= width && card.y + card.height <= height)
+            height
+        }
+        check(heights[1] > heights[0] && heights[0] == heights[2]) { heights }
+    }
+    println("Workbench font settings, selection, reflow, Markdown code, tables and mixed-script text passed")
+}
+
 private fun checkPrivacy(staging: Path, workspace: Path) {
     check(isSensitiveCodexPath("cfg/.env.production"))
     check(isSensitiveCodexPath("signing/RELEASE.JKS"))
@@ -321,6 +454,8 @@ private fun checkLocalization() {
     check(WorkbenchLanguage.fromId("zh-CN").locale == Locale.SIMPLIFIED_CHINESE)
     check(WorkbenchLanguage.fromId("en").locale == Locale.ENGLISH)
     check(workbenchMessage(Locale.ENGLISH, "跟随 Android Studio") == "Follow Android Studio")
+    check(workbenchMessage(Locale.ENGLISH, "跟随系统设置") == "Follow system settings")
+    check(workbenchMessage(Locale.ENGLISH, "自定义") == "Custom")
     println("English and Chinese resource strings, formatting, and fallback passed")
 }
 
@@ -496,24 +631,9 @@ private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000)
     println("Ordered stdio events, same-turn steering, invalid turn, scoped approval and interrupt passed")
 }
 
-@Suppress("OVERRIDE_DEPRECATION")
 private fun checkWorkbenchIdle(scope: CoroutineScope, client: CodexClient) = SwingUtilities.invokeAndWait {
     // 独立测试进程只提供空项目设置，不读取开发者的最近对话和登录状态。
-    val settings = object : PropertiesComponent() {
-        override fun isValueSet(name: String) = false
-        override fun getValue(name: String): String? = null
-        override fun getValues(name: String): Array<String>? = null
-        override fun getList(name: String): List<String>? = null
-        override fun updateValue(name: String, value: Boolean) = false
-        override fun unsetValue(name: String) = Unit
-        override fun setValue(name: String, value: String?) = Unit
-        override fun setValue(name: String, value: String?, defaultValue: String?) = Unit
-        override fun setValue(name: String, value: Float, defaultValue: Float) = Unit
-        override fun setValue(name: String, value: Boolean, defaultValue: Boolean) = Unit
-        override fun setValue(name: String, value: Int, defaultValue: Int) = Unit
-        override fun setValues(name: String, values: Array<out String>?) = Unit
-        override fun setList(name: String, values: Collection<String>?) = Unit
-    }
+    val settings = TestSettings()
     val type = Project::class.java
     val project = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
         when (method.name) {

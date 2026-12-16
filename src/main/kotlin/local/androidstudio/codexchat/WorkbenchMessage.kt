@@ -39,7 +39,6 @@ import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Font
 import java.awt.datatransfer.StringSelection
 import java.io.StringReader
 import java.net.URI
@@ -55,12 +54,6 @@ import javax.swing.text.DefaultCaret
 import javax.swing.text.JTextComponent
 import javax.swing.text.html.HTMLDocument
 import javax.swing.text.html.HTMLEditorKit
-
-private val workbenchFamily by lazy {
-    listOf("Microsoft YaHei UI", "Noto Sans SC").firstOrNull { family ->
-        Font(family, Font.PLAIN, 12).family.equals(family, true)
-    }
-}
 
 @Service(Service.Level.APP)
 internal class WorkbenchMarkdown : Disposable {
@@ -78,12 +71,15 @@ internal class WorkbenchMarkdown : Disposable {
     override fun dispose() = dispatcher.close()
 }
 
-internal fun workbenchFont(): Font {
-    val base = JBUI.Fonts.label()
-    return workbenchFamily?.let { Font(it, base.style, base.size).deriveFont(base.size2D) } ?: base
-}
-
 internal fun copyWorkbenchText(text: String) = CopyPasteManager.getInstance().setContents(StringSelection(text))
+
+// Swing 只有在扣掉上下内边距后仍有可用高度，才会按新宽度计算换行。
+internal fun JTextComponent.fitTextWidth(textWidth: Int): Boolean {
+    val minHeight = insets.top + insets.bottom + 1
+    if (width == textWidth && height >= minHeight) return false
+    setSize(textWidth, maxOf(height, minHeight))
+    return true
+}
 
 internal class MessageCard(
     first: ChatEntry,
@@ -95,16 +91,15 @@ internal class MessageCard(
     private val isUser = first.kind == "user"
     private val heading = JBLabel().apply {
         putClientProperty("html.disable", true)
-        font = workbenchFont().deriveFont(Font.BOLD)
+        useWorkbenchFont(WorkbenchFontStyle.BOLD)
     }
-    private val messageFont = workbenchFont()
     private val messageColor = UIManager.getColor("Button.foreground")
     private val plain = JBTextArea().apply {
         isEditable = false
         isOpaque = false
         lineWrap = true
         wrapStyleWord = true
-        font = messageFont
+        useWorkbenchFont()
         if (messageColor != null) foreground = messageColor
         border = JBUI.Borders.empty(3, 1, 2, 1)
         (caret as? DefaultCaret)?.updatePolicy = DefaultCaret.NEVER_UPDATE
@@ -140,10 +135,7 @@ internal class MessageCard(
     fun fitMessageWidth(width: Int): Boolean {
         if (!displayed.isVisible) return false
         val textWidth = (width - insets.left - insets.right - body.insets.left - body.insets.right).coerceAtLeast(1)
-        if (displayed.width == textWidth) return false
-        // 先提供实际宽度，文本组件才能计算换行后的高度。
-        displayed.setSize(textWidth, 1)
-        return true
+        return displayed.fitTextWidth(textWidth)
     }
 
     fun update(entry: ChatEntry, languageChanged: Boolean = false): Boolean {
@@ -179,7 +171,7 @@ internal class MessageCard(
                 val html = JEditorPane().apply {
                     editorKit = HTMLEditorKit()
                     putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
-                    font = messageFont
+                    useWorkbenchFont()
                     if (messageColor != null) foreground = messageColor
                     isEditable = false
                     isOpaque = false
@@ -213,6 +205,7 @@ internal class MessageCard(
     private fun showText(text: JTextComponent, visible: Boolean) {
         if (displayed !== text) {
             body.remove(displayed)
+            if (text === plain) plain.useWorkbenchFont()
             displayed = text
             body.add(displayed, BorderLayout.CENTER)
         }
@@ -221,6 +214,7 @@ internal class MessageCard(
 
     fun cancelRendering() { markdownJob?.cancel() }
 
+    override fun getMinimumSize(): Dimension = Dimension(0, preferredSize.height)
     override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
 }
 
@@ -272,7 +266,13 @@ private fun renderMarkdown(text: String, cancellationToken: CancellationToken): 
     val kit = HTMLEditorKit()
     val document = kit.createDefaultDocument() as HTMLDocument
     document.asynchronousLoadPriority = -1
-    document.styleSheet.addRule("body { margin: 0; } p { margin-top: 5px; margin-bottom: 7px; }")
+    // 一行过长的代码会抬高整份 HTML 的最小宽度，导致其他段落也在右侧被裁掉。
+    document.styleSheet.addRule("""
+        body { margin: 0; overflow-wrap: anywhere; }
+        p { margin-top: 5px; margin-bottom: 7px; }
+        pre { white-space: pre-wrap; font-size: 100%; }
+        code { font-size: 100%; font-family: 'JetBrains Mono', Consolas, Monospaced; }
+    """.trimIndent())
     StringReader("<html><body>$cleaned</body></html>").use { kit.read(it, document, 0) }
     RenderedMarkdown(document, codeBlock.find(text)?.groupValues?.get(1))
 }.getOrElse {

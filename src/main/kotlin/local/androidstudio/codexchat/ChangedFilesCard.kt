@@ -26,7 +26,7 @@ internal class ChangedFilesCard(
     private val heading = chatButton(icon = AllIcons.Actions.Diff).apply {
         name = "changedFilesToggle"
         horizontalAlignment = JButton.LEADING
-        font = font.deriveFont(java.awt.Font.BOLD)
+        useWorkbenchFont(WorkbenchFontStyle.BOLD)
     }
     private val items = JPanel().apply {
         isOpaque = false
@@ -34,7 +34,7 @@ internal class ChangedFilesCard(
     }
     private val hint = JBLabel().apply {
         foreground = UIUtil.getContextHelpForeground()
-        font = JBUI.Fonts.smallFont()
+        useWorkbenchFont(WorkbenchFontStyle.SMALL)
         border = JBUI.Borders.empty(2, 7)
     }
     private val viewPatch = chatButton(ui("查看本轮补丁"), AllIcons.Actions.Diff).apply {
@@ -89,10 +89,11 @@ internal class ChangedFilesCard(
             items.removeAll()
             restoreButtons.clear()
             next.changedFiles.forEach { file ->
-                val row = JPanel(BorderLayout(JBUI.scale(5), 0)).apply {
+                val row = object : JPanel(BorderLayout(JBUI.scale(5), 0)) {
+                    override fun getMaximumSize() = Dimension(Int.MAX_VALUE, preferredSize.height)
+                }.apply {
                     isOpaque = false
                     alignmentX = Component.LEFT_ALIGNMENT
-                    maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(30))
                 }
                 val path = pathLabel(project, file.path)
                 val filename = path.replace('\\', '/').substringAfterLast('/')
@@ -114,11 +115,17 @@ internal class ChangedFilesCard(
                     isOpaque = false
                     if (file.kind == "add" || file.kind == "delete") add(JBLabel(if (file.kind == "add") ui("新增") else ui("删除")).apply {
                         foreground = if (file.kind == "add") addedColor else removedColor
-                        font = JBUI.Fonts.smallFont()
+                        useWorkbenchFont(WorkbenchFontStyle.SMALL)
                     })
                     file.counts?.let { counts ->
-                        if (counts.added > 0) add(JBLabel("+${counts.added}").apply { foreground = addedColor })
-                        if (counts.removed > 0) add(JBLabel("-${counts.removed}").apply { foreground = removedColor })
+                        if (counts.added > 0) add(JBLabel("+${counts.added}").apply {
+                            useWorkbenchFont()
+                            foreground = addedColor
+                        })
+                        if (counts.removed > 0) add(JBLabel("-${counts.removed}").apply {
+                            useWorkbenchFont()
+                            foreground = removedColor
+                        })
                     }
                 }
                 val restore = chatButton(icon = AllIcons.Actions.Rollback, hint = ui("恢复…")).apply {

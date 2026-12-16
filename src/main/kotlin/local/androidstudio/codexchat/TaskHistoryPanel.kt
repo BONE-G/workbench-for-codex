@@ -10,7 +10,6 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import java.awt.BorderLayout
 import java.awt.Component
-import java.awt.Font
 import java.awt.event.ActionEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
@@ -43,12 +42,12 @@ internal class TaskHistoryPanel(
     private var tasks = emptyList<Task>()
     private var loading = false
     private var failure: String? = null
-    private val title = JBLabel().apply { font = workbenchFont().deriveFont(Font.BOLD) }
+    private val title = JBLabel().apply { useWorkbenchFont(WorkbenchFontStyle.BOLD) }
     private val backButton = chatButton(icon = AllIcons.General.ArrowLeft)
     private val refreshButton = chatButton(icon = AllIcons.Actions.Refresh)
     private val clear = chatButton(icon = AllIcons.General.Close)
     val search = JBTextField().apply {
-        font = workbenchFont()
+        useWorkbenchFont()
         border = JBUI.Borders.empty(6, 2)
         isOpaque = false
     }
@@ -64,6 +63,7 @@ internal class TaskHistoryPanel(
         isFocusable = false
         selectionMode = ListSelectionModel.SINGLE_SELECTION
         setExpandableItemsEnabled(false)
+        useWorkbenchFont()
         cellRenderer = TaskRenderer()
     }
 
@@ -217,10 +217,8 @@ internal class TaskHistoryPanel(
     private class TaskRenderer : JPanel(BorderLayout(JBUI.scale(10), 0)), ListCellRenderer<Task> {
         private val caption = JBLabel().apply {
             putClientProperty("html.disable", true)
-            font = workbenchFont()
         }
         private val time = JBLabel().apply {
-            font = JBUI.Fonts.smallFont()
             foreground = UIUtil.getContextHelpForeground()
         }
 
@@ -232,6 +230,8 @@ internal class TaskHistoryPanel(
 
         override fun getListCellRendererComponent(list: JList<out Task>, value: Task, index: Int,
                                                   selected: Boolean, focus: Boolean): Component {
+            caption.font = list.font
+            time.font = WorkbenchFontStyle.SMALL.from(list.font)
             caption.text = value.toString()
             time.text = value.time
             time.isVisible = value.time.isNotEmpty()

@@ -1,7 +1,7 @@
 <idea-plugin require-restart="true" url="https://github.com/BONE-G/workbench-for-codex">
   <id>local.androidstudio.codexchat</id>
   <name>Workbench for Codex</name>
-  <version>0.5.7</version>
+  <version>0.5.8</version>
   <vendor>BONE-G</vendor>
   <resource-bundle>messages.CodexWorkbenchBundle</resource-bundle>
   <idea-version since-build="262" until-build="262.*"/>
@@ -21,6 +21,8 @@
   ]]></description>
   <change-notes><![CDATA[
     <ul>
+      <li>Wrap long code, paths and table cells to keep replies readable when the workbench is narrow.</li>
+      <li>Follow the IDE font or choose a font family and size for the workbench. Preview changes in Settings and apply them to open conversations.</li>
       <li>Start Codex on demand. Release hidden, idle chats and unused inline completion processes after two minutes, then restore conversations when you return.</li>
       <li>Read conversations open in another window. Reconnect or continue in a new branch from the composer without losing your draft.</li>
       <li>Browse and search project history inside the current workbench. Open a task with a click or Enter, or return to your draft with Escape.</li>

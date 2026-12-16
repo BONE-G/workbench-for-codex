@@ -56,10 +56,11 @@ internal class TranscriptAttachments(private val project: Project) : JPanel(Bord
                 else -> AllIcons.Actions.ListFiles
             }
             val label = if (attachment.lines == null) attachment.label else ui("{0} · {1} 行", attachment.label, attachment.lines)
-            val row = JPanel(BorderLayout()).apply {
+            val row = object : JPanel(BorderLayout()) {
+                override fun getMaximumSize() = Dimension(Int.MAX_VALUE, preferredSize.height)
+            }.apply {
                 isOpaque = false
                 alignmentX = Component.LEFT_ALIGNMENT
-                maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(28))
             }
             if (attachment.path.isNotBlank()) {
                 row.add(chatButton(label, icon, attachment.path).apply {
@@ -68,6 +69,7 @@ internal class TranscriptAttachments(private val project: Project) : JPanel(Bord
                 }, BorderLayout.CENTER)
             } else {
                 row.add(JBLabel(label, icon, JBLabel.LEADING).apply {
+                    useWorkbenchFont()
                     border = JBUI.Borders.empty(3, 7)
                     putClientProperty("html.disable", true)
                 }, BorderLayout.CENTER)

@@ -13,7 +13,7 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 ## 安装
 
 1. 在 Android Studio 打开 **Settings → Plugins**。
-2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.5.7.zip**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.5.8.zip**。
 3. 重启 Studio，打开右侧 **Codex 工作台**。
 
 工作台按项目记住窗口的打开状态。关闭项目或退出 Studio 时，保持工作台打开，下次进入该项目就会自动显示并按原有授权恢复最近的对话。手动收起工作台后，下次保持收起。窗口的位置、大小和停靠方式仍由 Studio 管理。
@@ -25,6 +25,12 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 使用前请阅读[隐私说明](PRIVACY.md)。插件免费，模型服务可能按提供方的规则收费。
 
 构建和验证使用 Android Studio 2026.2.3，构建号 262.10968.63.2623.17021952。插件声明支持 262 平台。
+
+## 工作台字体
+
+打开 **Settings → Tools → Codex 工作台 → 工作台字体**。默认选择 **跟随系统设置**，沿用 Android Studio 界面字体。选择 **自定义** 可预览字体和字号（10–32，初始值 16）。点击 **应用** 后，已打开的工作台会立即更新，编辑器和其他插件的字体保持原样。切回跟随模式后仍保留上次的自定义选择。
+
+聊天正文、代码块、长路径和表格内容随窗口宽度换行。复制消息或应用代码块时保留原文。
 
 ## 任务操作
 

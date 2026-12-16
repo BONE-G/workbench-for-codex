@@ -3,6 +3,7 @@ package local.androidstudio.codexchat
 import com.google.gson.JsonObject
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
+import com.intellij.ide.ui.UISettingsListener
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.CommonShortcuts
@@ -54,7 +55,6 @@ import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Graphics
 import java.awt.Graphics2D
-import java.awt.GridLayout
 import java.awt.RenderingHints
 import java.awt.Toolkit
 import java.awt.event.ActionEvent
@@ -230,7 +230,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private val modelButton = chatButton()
     private val fastButton = JBCheckBox().apply {
         isOpaque = false
-        font = workbenchFont()
+        useWorkbenchFont()
     }.localize { text = ui("Fast 模式") }
     private val expandComposer = chatButton("↗")
     private val optionStore = PropertiesComponent.getInstance(project)
@@ -250,7 +250,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         lineWrap = true
         wrapStyleWord = true
         isOpaque = false
-        font = workbenchFont()
+        useWorkbenchFont()
         border = JBUI.Borders.empty(8, 10, 4, 10)
     }.localize { accessibleContext.accessibleName = ui("Codex 消息") }
     private val screenshotAction = PasteScreenshotAction(clipboard) {
@@ -288,10 +288,11 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         session.resume(id, name)
     }
     val preferredFocus: JComponent get() = if (historyPage.isVisible) historyPage.search else composer
-    private val emptyTaskActions = JPanel(GridLayout(2, 2, JBUI.scale(6), JBUI.scale(3))).apply {
+    private val emptyTaskActions = object : JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(6), JBUI.scale(3))) {
+        override fun getMaximumSize() = Dimension(Int.MAX_VALUE, preferredSize.height)
+    }.apply {
         isOpaque = false
         alignmentX = Component.LEFT_ALIGNMENT
-        maximumSize = JBUI.size(370, 76)
         border = JBUI.Borders.empty(8, 1)
         add(localizedButton("修改当前文件", AllIcons.Actions.Execute).apply {
             addActionListener {
@@ -318,7 +319,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         val more = chatButton(icon = AllIcons.Actions.More).localize { toolTipText = ui("任务操作") }.also { button ->
             button.addActionListener { chatMenu(button) }
         }
-        header.font = workbenchFont().deriveFont(java.awt.Font.BOLD)
+        header.useWorkbenchFont(WorkbenchFontStyle.BOLD)
         val toolbar = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
             isOpaque = false
             border = JBUI.Borders.compound(JBUI.Borders.customLine(chatOutline, 0, 0, 1, 0), JBUI.Borders.empty(6, 11, 6, 6))
@@ -344,11 +345,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                     add(expandComposer, BorderLayout.NORTH)
                 }, BorderLayout.EAST)
             })
-            add(JPanel(BorderLayout()).apply {
-                isOpaque = false
-                add(row(attach, addCurrent), BorderLayout.CENTER)
-                add(row(insert, stop, send), BorderLayout.EAST)
-            })
+            add(ComposerActions(attach, addCurrent, insert, stop, send))
             components.filterIsInstance<JComponent>().forEach { it.alignmentX = Component.LEFT_ALIGNMENT }
         }
         val controls = JPanel().apply {
@@ -365,11 +362,13 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             add(approvalArea)
             add(planArea)
             add(frame)
-            add(JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
+            add(JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(2))).apply {
                 isOpaque = false
                 border = JBUI.Borders.empty(0, 2)
-                add(row(modeButton, accessButton, fastButton), BorderLayout.WEST)
-                add(modelButton, BorderLayout.CENTER)
+                add(modeButton)
+                add(accessButton)
+                add(fastButton)
+                add(modelButton)
                 modelButton.horizontalAlignment = JButton.LEADING
             })
             add(feedback)
@@ -397,7 +396,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         screenshotAction.registerCustomShortcutSet(CommonShortcuts.getPaste(), composer, this)
         for (label in listOf(account, status, usage)) {
             label.foreground = UIUtil.getContextHelpForeground()
-            label.font = workbenchFont().deriveFont(JBUI.Fonts.smallFont().size2D)
+            label.useWorkbenchFont(WorkbenchFontStyle.SMALL)
         }
         newChat.addActionListener { session.newChat(); composer.requestFocusInWindow() }
         history.addActionListener { showHistory() }
@@ -440,8 +439,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                 }
             }
         }, this)
-        ApplicationManager.getApplication().messageBus.connect(this)
-            .subscribe(WorkbenchLanguageListener.TOPIC, WorkbenchLanguageListener { refreshLanguage() })
+        val connection = ApplicationManager.getApplication().messageBus.connect(this)
+        connection.subscribe(WorkbenchLanguageListener.TOPIC, WorkbenchLanguageListener { refreshLanguage() })
+        connection.subscribe(WorkbenchFontListener.TOPIC, WorkbenchFontListener { refreshFonts() })
+        connection.subscribe(UISettingsListener.TOPIC, UISettingsListener { refreshFonts() })
         render()
     }
 
@@ -456,6 +457,17 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     }
 
     private fun localizedButton(key: String, icon: Icon? = null) = chatButton(icon = icon).localize { text = ui(key) }
+
+    private fun refreshFonts() {
+        val font = workbenchFont()
+        if (composer.font == font) return
+        refreshWorkbenchFonts(root, font)
+        queueSignature = ""
+        renderQueue(languageChanged = false)
+        refreshTranscript()
+        root.revalidate()
+        root.repaint()
+    }
 
     private fun refreshLanguage() {
         localizedControls.forEach { it() }
@@ -683,7 +695,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                 val label = if (item.image || item.audio) chatButton(caption,
                     if (item.image) AllIcons.FileTypes.Image else AllIcons.Actions.ListFiles, details).apply {
                     addActionListener { openWorkbenchAttachment(project, item) }
-                } else JBLabel(caption).apply { toolTipText = details }
+                } else JBLabel(caption).apply {
+                    useWorkbenchFont()
+                    toolTipText = details
+                }
                 if (mark != null) add(JBLabel(mark.label).apply {
                     foreground = gitColor(mark)
                     font = JBUI.Fonts.smallFont().deriveFont(java.awt.Font.BOLD)
@@ -1099,6 +1114,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                 planArea.add(JBTextArea(currentPlan, currentPlan.lines().size.coerceAtMost(5), 24).apply {
                     isEditable = false
                     background = UIUtil.getPanelBackground()
+                    useWorkbenchFont()
                     lineWrap = true
                     wrapStyleWord = true
                     border = JBUI.Borders.empty(4, 8)
@@ -1238,7 +1254,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                 val label = item.prompt.lineSequence().firstOrNull().orEmpty().ifBlank { ui("附件消息") }
                 val preview = JBLabel("${index + 1}. ${label.take(300)}").apply {
                     putClientProperty("html.disable", true)
-                    preferredSize = JBUI.size(0, 28)
+                    useWorkbenchFont()
+                    preferredSize = Dimension(0, preferredSize.height.coerceAtLeast(JBUI.scale(28)))
                     toolTipText = label.take(300)
                 }
                 val pending = item.id == inserting
@@ -1341,7 +1358,7 @@ internal class ComposerNotice(retry: () -> Unit, fork: () -> Unit) : JPanel(Bord
         isOpaque = false
         lineWrap = true
         wrapStyleWord = true
-        font = workbenchFont()
+        useWorkbenchFont()
         border = JBUI.Borders.empty()
     }
     private val reconnect = chatButton().apply { addActionListener { retry() } }
@@ -1375,6 +1392,28 @@ internal class ComposerNotice(retry: () -> Unit, fork: () -> Unit) : JPanel(Bord
     }
 }
 
+internal class ComposerActions(
+    private val attach: JButton,
+    private val current: JButton,
+    vararg actions: JButton,
+) : JPanel(WrapLayout(FlowLayout.RIGHT, JBUI.scale(4), JBUI.scale(2))) {
+    init {
+        isOpaque = false
+        add(attach)
+        add(current)
+        actions.forEach(::add)
+    }
+
+    override fun doLayout() {
+        // 先按可用宽度换行，再把附件入口靠左，发送和停止留在各自行的右侧。
+        super.doLayout()
+        val gap = (layout as FlowLayout).hgap
+        attach.setLocation(gap, attach.y)
+        val sameRow = current.y < attach.y + attach.height
+        current.setLocation(if (sameRow) attach.x + attach.width + gap else gap, current.y)
+    }
+}
+
 private fun row(vararg components: JComponent) = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(2))).apply {
     isOpaque = false
     components.forEach(::add)
@@ -1400,7 +1439,7 @@ internal fun chatButton(text: String = "", icon: Icon? = null, hint: String? = n
             isContentAreaFilled = false
             isBorderPainted = false
             isRolloverEnabled = true
-            font = workbenchFont()
+            useWorkbenchFont()
             border = JBUI.Borders.empty(4, if (primary) 12 else 7)
             iconTextGap = JBUI.scale(4)
             toolTipText = hint
@@ -1414,7 +1453,8 @@ internal fun chatButton(text: String = "", icon: Icon? = null, hint: String? = n
             val gap = if (glyph != null && label.isNotEmpty()) iconTextGap else 0
             val contentWidth = getFontMetrics(font).stringWidth(label) + (glyph?.iconWidth ?: 0) + gap
             val width = contentWidth + insets.left + insets.right + JBUI.scale(2)
-            return Dimension(width.coerceAtLeast(JBUI.scale(28)), JBUI.scale(28))
+            val height = maxOf(if (label.isEmpty()) 0 else getFontMetrics(font).height, glyph?.iconHeight ?: 0)
+            return Dimension(width.coerceAtLeast(JBUI.scale(28)), maxOf(JBUI.scale(28), height + insets.top + insets.bottom))
         }
 
         override fun paintComponent(g: Graphics) {
@@ -1450,22 +1490,31 @@ internal class ChatSurface(private val fill: Color = chatSurface, private val ou
     }
 }
 
-private class Transcript : JPanel(), Scrollable {
+internal class Transcript : JPanel(), Scrollable {
     init {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         border = JBUI.Borders.empty(6, 10)
         background = chatBackground
     }
 
-    override fun doLayout() {
-        val availableWidth = width - insets.left - insets.right
-        if (availableWidth > 0) {
-            var widthChanged = false
-            for (component in components) {
-                if (component is MessageCard && component.fitMessageWidth(availableWidth)) widthChanged = true
-            }
-            if (widthChanged) (layout as BoxLayout).invalidateLayout(this)
+    private fun fitMessages(viewWidth: Int) {
+        val availableWidth = viewWidth - insets.left - insets.right
+        if (availableWidth <= 0) return
+        var widthChanged = false
+        for (component in components) {
+            if (component is MessageCard && component.fitMessageWidth(availableWidth)) widthChanged = true
         }
+        if (widthChanged) (layout as BoxLayout).invalidateLayout(this)
+    }
+
+    override fun getPreferredSize(): Dimension {
+        // 滚动面板先查询内容高度，再分配实际宽度。用本次视口宽度提前测量换行。
+        fitMessages((parent as? javax.swing.JViewport)?.extentSize?.width ?: width)
+        return super.getPreferredSize()
+    }
+
+    override fun doLayout() {
+        fitMessages(width)
         super.doLayout()
     }
 
