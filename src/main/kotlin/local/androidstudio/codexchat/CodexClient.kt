@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 private val gson = Gson()
-private const val CLIENT_VERSION = "0.6.1"
+private const val CLIENT_VERSION = "0.6.2"
 internal const val CODEX_IDLE_TIMEOUT_MS = 2 * 60 * 1000
 
 internal fun json(vararg values: Pair<String, Any?>): JsonObject = JsonObject().apply {

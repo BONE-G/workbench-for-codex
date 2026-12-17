@@ -48,6 +48,7 @@ import javax.swing.Timer
 import javax.swing.TransferHandler
 import javax.swing.event.HyperlinkEvent
 import javax.swing.text.html.HTML
+import javax.swing.text.html.HTMLDocument
 import javax.swing.text.html.HTMLEditorKit
 import kotlin.system.exitProcess
 
@@ -78,6 +79,7 @@ private fun runChecks(args: Array<String>) = runBlocking {
     checkComposerNotice()
     checkHistoryMarkdown(sandbox)
     checkCodeLinks(sandbox)
+    checkOutputLinks(sandbox)
     checkNextMessage()
     checkWorkbenchLayout(this)
     checkMediaTransfer(staging)
@@ -271,6 +273,75 @@ private suspend fun checkHistoryMarkdown(workspace: Path) {
     println("History Markdown, Chinese lists, code blocks and project-only links passed")
 }
 
+private suspend fun checkOutputLinks(workspace: Path) {
+    val root = workspace.toString()
+    val directory = Files.createDirectories(workspace.resolve("outputs/图片 1")).toRealPath()
+    val image = Files.writeString(directory.resolve("图.png"), "image")
+    val archive = Files.writeString(directory.resolve("result.ZIP"), "archive")
+    val source = """
+        ![总览](<outputs/图片 1/图.png>)
+
+        | 项目 | 图片 |
+        |---|---|
+        | 甲 | [查看](./outputs/图片%201/图.png) |
+
+        **[下载 ZIP](<outputs/图片 1/result.ZIP>)**
+
+        [目录](<outputs/图片 1/>) [图片](<${image.toUri()}>) [图](<outputs\图片 1\图.png>)
+
+        [上级](../outside.txt) [编码上级](%2e%2e/outside.txt) [不存在](missing.png)
+
+        [网络共享](//server/share) [非法地址](javascript:alert) ![远程图片](https://example.invalid/remote.png)
+    """.trimIndent()
+    val renderer = WorkbenchMarkdown()
+    try {
+        val rendered = checkNotNull(renderer.render(source, root))
+        val hrefs = clickMessageLinks(rendered.document)
+        check(hrefs.map { projectFileLink(root, it)?.path } == listOf(
+            image, image, archive, directory, image, image, null, null, null,
+        )) { hrefs }
+        check(projectFileLink(root, directory.toUri().toString() + "#L1") == null)
+        for (base in listOf("D:/Projects/示例 Project", "/Users/test/示例 Project")) {
+            val absolute = if (base.startsWith('/')) base else "/$base"
+            val links = """
+                [文件](<$base/src/Foo.kt:7:4>) [ZIP](outputs/test.zip)
+
+                [源码](Foo.kt:12) [行号](src/Foo.kt#L3C5)
+            """.trimIndent()
+            val document = checkNotNull(renderer.render(links, base)).document
+            val urls = clickMessageLinks(document).map { java.net.URI(it) }
+            check(urls.all { it.scheme == "file" && it.rawAuthority == null })
+            check(urls.map { it.path } == listOf("$absolute/src/Foo.kt:7:4", "$absolute/outputs/test.zip",
+                "$absolute/Foo.kt:12", "$absolute/src/Foo.kt")) { urls }
+            check(urls.last().fragment == "L3C5")
+        }
+    } finally {
+        renderer.dispose()
+    }
+    println("Windows and macOS links, images, bold ZIP, folders and project boundaries passed")
+}
+
+private fun clickMessageLinks(document: HTMLDocument): List<String> {
+    val hrefs = mutableListOf<String>()
+    SwingUtilities.invokeAndWait {
+        val pane = JEditorPane().apply {
+            editorKit = HTMLEditorKit()
+            isEditable = false
+            this.document = document
+            setSize(460, 800)
+            addHyperlinkListener { if (it.eventType == HyperlinkEvent.EventType.ACTIVATED) hrefs.add(it.description) }
+        }
+        val link = document.getIterator(HTML.Tag.A)
+        while (link.isValid) {
+            val point = pane.modelToView2D((link.startOffset + link.endOffset) / 2)
+            pane.dispatchEvent(MouseEvent(pane, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(), 0,
+                point.centerX.toInt(), point.centerY.toInt(), 1, false, MouseEvent.BUTTON1))
+            link.next()
+        }
+    }
+    return hrefs
+}
+
 private suspend fun checkCodeLinks(workspace: Path) {
     val file = Files.writeString(workspace.resolve("示例 文件.kt"), "val text = 1\n".repeat(50)).toRealPath()
     val path = file.toString().replace('\\', '/')
@@ -289,23 +360,7 @@ private suspend fun checkCodeLinks(workspace: Path) {
     } finally {
         renderer.dispose()
     }
-    val hrefs = mutableListOf<String>()
-    SwingUtilities.invokeAndWait {
-        val pane = JEditorPane().apply {
-            editorKit = HTMLEditorKit()
-            isEditable = false
-            this.document = document
-            setSize(460, 800)
-            addHyperlinkListener { if (it.eventType == HyperlinkEvent.EventType.ACTIVATED) hrefs.add(it.description) }
-        }
-        val link = document.getIterator(HTML.Tag.A)
-        while (link.isValid) {
-            val point = pane.modelToView2D((link.startOffset + link.endOffset) / 2)
-            pane.dispatchEvent(MouseEvent(pane, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(), 0,
-                point.centerX.toInt(), point.centerY.toInt(), 1, false, MouseEvent.BUTTON1))
-            link.next()
-        }
-    }
+    val hrefs = clickMessageLinks(document)
     val root = workspace.toString()
     check(hrefs.map { projectFileLink(root, it) } == listOf(
         ProjectFileLink(file, 12, 1), ProjectFileLink(file, 12, 1),
@@ -988,6 +1043,8 @@ private fun checkRevert(directory: Path) {
     Files.writeString(edited, "after\n")
     val patch = git("diff", "--", "edited.txt")
     val edit = ChangedFile(edited.toString(), "update", LineChanges(5, 4))
+    val moved = edit.copy(movePath = directory.resolve("renamed.txt").toString())
+    check(summarizeChanges(listOf(moved), null, directory).files.single().path == moved.movePath)
     val summary = summarizeChanges(listOf(edit, edit), patch, directory)
     check(summary.canReverse && summary.files.single() == edit.copy(counts = LineChanges(1, 1))) { summary }
     val incomplete = summarizeChanges(listOf(edit, ChangedFile(unrelated.toString(), "update")), patch, directory)

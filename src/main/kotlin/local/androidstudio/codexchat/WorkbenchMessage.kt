@@ -68,8 +68,8 @@ internal class WorkbenchMarkdown : Disposable {
         Thread(task, "Codex Workbench Markdown").apply { isDaemon = true }
     }.asCoroutineDispatcher()
 
-    suspend fun render(text: String) = withContext(dispatcher) {
-        renderMarkdown(text, object : CancellationToken {
+    suspend fun render(text: String, projectRoot: String? = null) = withContext(dispatcher) {
+        renderMarkdown(text, projectRoot, object : CancellationToken {
             override fun checkCancelled() { ensureActive() }
         })
     }
@@ -171,7 +171,7 @@ internal class MessageCard(
         if (entry.done && entry.text.isNotBlank() && (entry.kind == "answer" || entry.kind == "plan")) {
             markdownJob = scope.launch(ModalityState.any().asContextElement()) {
                 val renderer = ApplicationManager.getApplication().getService(WorkbenchMarkdown::class.java)
-                val rendered = renderer.render(entry.text) ?: return@launch
+                val rendered = renderer.render(entry.text, project.basePath) ?: return@launch
                 val current = state ?: return@launch
                 if (!current.done || current.text != entry.text || current.kind != entry.kind) return@launch
                 val html = JEditorPane().apply {
@@ -246,7 +246,7 @@ internal data class RenderedMarkdown(val document: HTMLDocument, val snippet: St
 private val codeBlock = Regex("(?s)```[^\\r\\n]*\\r?\\n(.*?)```")
 private val windowsLink = Regex("^[a-zA-Z]:/")
 
-// 无空格的 <D:/...> 在内置解析器中会变成 AUTOLINK，默认生成的 href 为空。
+// 尖括号里的本地路径或网址可能被识别为 AUTOLINK，默认生成的 href 为空。
 private class WorkbenchFlavour : GFMFlavourDescriptor() {
     override fun createHtmlGeneratingProviders(linkMap: LinkMap, baseURI: URI?): Map<IElementType, GeneratingProvider> {
         val providers = super.createHtmlGeneratingProviders(linkMap, baseURI).toMutableMap()
@@ -255,8 +255,8 @@ private class WorkbenchFlavour : GFMFlavourDescriptor() {
                 val info = super.getRenderInfo(text, node) ?: return null
                 if (info.destination.isNotEmpty()) return info
                 val link = node.findChildOfType(MarkdownElementTypes.AUTOLINK) ?: return info
-                val path = link.getTextInNode(text).toString().removeSurrounding("<", ">")
-                if (!windowsLink.containsMatchIn(path)) return info
+                val path = link.getTextInNode(text).toString().removeSurrounding("<", ">").replace('\\', '/')
+                if (!windowsLink.containsMatchIn(path) && !path.startsWith("file:/") && !safeWebUrl(path)) return info
                 return info.copy(destination = LinkMap.normalizeDestination(path, true))
             }
         }
@@ -279,21 +279,53 @@ internal fun projectFileLink(root: String, href: String): ProjectFileLink? = run
         uri.path == null || uri.path.startsWith("//") || '\\' in uri.path) return null
     val base = Path.of(root).normalize()
     val file = Path.of(uri).normalize()
-    if (!file.startsWith(base) || !Files.isRegularFile(file)) return null
+    if (!file.startsWith(base)) return null
+    if (!Files.isRegularFile(file) && (line != null || !Files.isDirectory(file))) return null
     val actual = file.toRealPath()
     if (!actual.startsWith(base.toRealPath())) return null
     ProjectFileLink(actual, line, column)
 }.getOrNull()
 
-private fun renderMarkdown(text: String, cancellationToken: CancellationToken): RenderedMarkdown? = runCatching {
+private fun renderMarkdown(text: String, projectRoot: String?, cancellationToken: CancellationToken): RenderedMarkdown? = runCatching {
     val flavour = WorkbenchFlavour()
     val tree = MarkdownParser(flavour, cancellationToken = cancellationToken).buildMarkdownTreeFromString(text)
     val html = Jsoup.parseBodyFragment(HtmlGenerator(text, tree, flavour).generateHtml())
-    // 将 Codex 返回的绝对路径保留成短链接，仅在点击后校验项目边界。
-    for (link in html.select("a[href]")) {
-        val href = link.attr("href").replace(" ", "%20")
-        if (windowsLink.containsMatchIn(href)) link.attr("href", "file:///$href")
-        else if (href.startsWith("/") && !href.startsWith("//")) link.attr("href", "file://$href")
+    // 清理 HTML 前补齐相对链接。只有点击时才检查目标文件和真实项目边界。
+    val projectUri by lazy {
+        projectRoot?.let {
+            val dir = it.replace('\\', '/').trimEnd('/') + "/"
+            URI("file", "", if (windowsLink.containsMatchIn(dir)) "/$dir" else dir, null)
+        }
+    }
+    for (link in html.select("a[href], img[src]")) {
+        val image = link.tagName() == "img"
+        val destination = link.attr(if (image) "src" else "href").replace(" ", "%20")
+        if (!image && safeWebUrl(destination)) continue
+        link.removeAttr("href")
+        // Markdown 会把 Windows 的反斜杠转成 %5C。只规范化本地路径，不改写网页地址。
+        val href = destination.replace("%5C", "/", ignoreCase = true).replace('\\', '/')
+        val local = when {
+            windowsLink.containsMatchIn(href) -> "file:///$href"
+            href.startsWith("file:/") -> href
+            href.startsWith("/") && !href.startsWith("//") -> "file://$href"
+            else -> {
+                // 先去掉行号，否则 URI 会把 Main.kt:12 解析成自定义协议。
+                val path = runCatching { URI(href.replace(linkPosition, "")) }.getOrNull() ?: continue
+                if (path.isAbsolute || path.rawAuthority != null || path.rawQuery != null || path.rawFragment != null ||
+                    path.path.isNullOrBlank() || path.path.startsWith('/') || '\\' in path.path) continue
+                projectUri?.resolve("./$href")?.toASCIIString() ?: continue
+            }
+        }
+        if (image) {
+            // 仅展示可点击的本地图片标题，不在渲染历史时加载图片。
+            link.text(link.attr("alt").ifBlank { href.substringAfterLast('/') })
+            if (link.closest("a") != null) {
+                link.tagName("span")
+                continue
+            }
+            link.tagName("a")
+        }
+        link.attr("href", local)
     }
     val safe = Safelist.basic().addProtocols("a", "href", "file")
         .addTags("pre", "code", "h1", "h2", "h3", "table", "thead", "tbody", "tr", "td", "th", "hr")

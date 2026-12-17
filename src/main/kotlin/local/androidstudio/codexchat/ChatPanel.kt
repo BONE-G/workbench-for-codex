@@ -732,7 +732,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                 }
                 val label = when {
                     item.image -> ImageAttachmentChip(imageButton(item, caption, details), remove)
-                    item.audio -> chatButton(caption, AllIcons.Actions.ListFiles, details).apply {
+                    item.path.isNotBlank() -> chatButton(caption, if (item.audio) AllIcons.Actions.ListFiles else null, details).apply {
+                        if (!item.audio) border = JBUI.Borders.empty(2, 3)
                         addActionListener { openWorkbenchAttachment(project, item) }
                     }
                     else -> JBLabel(caption).apply {

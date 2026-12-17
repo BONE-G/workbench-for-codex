@@ -1,6 +1,7 @@
 package local.androidstudio.codexchat
 
 import com.intellij.icons.AllIcons
+import com.intellij.ide.actions.RevealFileAction
 import com.intellij.ide.projectView.ProjectView
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
@@ -104,15 +105,19 @@ internal fun openWorkbenchAttachment(project: Project, attachment: Attachment) {
         Messages.showInfoMessage(project, attachment.path, ui("附件已移除或尚未刷新"))
         return
     }
-    if (file.isDirectory) {
-        ProjectView.getInstance(project).select(null, file, true)
-        return
-    }
     val line = attachment.lines?.substringBefore('–')?.substringBefore('-')?.toIntOrNull()
     openWorkbenchFile(project, file, line)
 }
 
 internal fun openWorkbenchFile(project: Project, file: VirtualFile, line: Int?, column: Int = 1) {
-    if (line == null) FileEditorManager.getInstance(project).openFile(file, true)
-    else OpenFileDescriptor(project, file, (line - 1).coerceAtLeast(0), column - 1).navigate(true)
+    // ZIP 已保存在本地，直接定位文件。没有可用编辑器时也要给用户可见的结果。
+    if (file.isDirectory) {
+        ProjectView.getInstance(project).select(null, file, true)
+    } else if (file.extension.equals("zip", ignoreCase = true)) {
+        RevealFileAction.openFile(file.toNioPath())
+    } else if (line != null && !file.fileType.isBinary) {
+        OpenFileDescriptor(project, file, (line - 1).coerceAtLeast(0), column - 1).navigate(true)
+    } else if (FileEditorManager.getInstance(project).openFile(file, true).isEmpty()) {
+        RevealFileAction.openFile(file.toNioPath())
+    }
 }

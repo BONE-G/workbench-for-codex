@@ -36,11 +36,13 @@ internal data class ChangedFile(
 internal data class ChangeSummary(val files: List<ChangedFile>, val canReverse: Boolean)
 
 internal fun summarizeChanges(edits: List<ChangedFile>, patch: String?, cwd: Path?): ChangeSummary {
-    val byPath = edits.filter { it.path.isNotBlank() }.groupBy { reviewPath(it.path, cwd) }
+    // 移动后点击应定位新文件，和补丁的 afterName 使用同一路径。
+    val byPath = edits.filter { it.path.isNotBlank() }.groupBy { reviewPath(it.movePath ?: it.path, cwd) }
     val files = byPath.mapValuesTo(LinkedHashMap()) { (_, editsForFile) ->
         val last = editsForFile.last()
         // 多次修改同一文件时，单次编辑行数不能当成整轮净变化。
-        last.copy(counts = if (editsForFile.size == 1) last.counts else null, diff = null, movePath = null)
+        last.copy(path = last.movePath ?: last.path, counts = if (editsForFile.size == 1) last.counts else null,
+            diff = null, movePath = null)
     }
     if (patch.isNullOrBlank()) return ChangeSummary(files.values.toList(), false)
     val parsed = try {
@@ -101,15 +103,22 @@ internal fun showPatch(project: Project, patch: String) {
 }
 
 internal suspend fun showFileDiff(project: Project, path: String, kind: String) {
-    val resolved = runCatching { project.basePath?.let { Path.of(it).resolve(path).normalize() } ?: Path.of(path) }
-        .getOrNull() ?: return
-    val localPath = resolved.toString().replace('\\', '/')
-    val file = LocalFileSystem.getInstance().findFileByPath(localPath)
-    val changes = ChangeListManager.getInstance(project)
-    val change = if (file != null) changes.getChange(file) else changes.getChange(VcsUtil.getFilePath(localPath, false))
-    val contents = DiffContentFactory.getInstance()
     try {
+        val resolved = project.basePath?.let { Path.of(it).resolve(path).normalize() } ?: Path.of(path)
+        val localPath = resolved.toString().replace('\\', '/')
+        val local = LocalFileSystem.getInstance()
+        val file = local.findFileByPath(localPath)?.takeIf { it.isValid }
+            ?: withContext(Dispatchers.IO) { local.refreshAndFindFileByNioFile(resolved) }
+        if (project.isDisposed) return
+        if (file != null && (file.isDirectory || file.fileType.isBinary)) {
+            openWorkbenchFile(project, file, null)
+            return
+        }
+        val changes = ChangeListManager.getInstance(project)
+        val change = if (file != null) changes.getChange(file) else changes.getChange(VcsUtil.getFilePath(localPath, false))
+        val contents = DiffContentFactory.getInstance()
         val before = withContext(Dispatchers.IO) { change?.beforeRevision?.content }
+        if (project.isDisposed) return
         if (file == null) {
             if (before != null) {
                 DiffManager.getInstance().showDiff(project, SimpleDiffRequest(resolved.fileName.toString(),
@@ -118,11 +127,15 @@ internal suspend fun showFileDiff(project: Project, path: String, kind: String) 
             return
         }
         if (before.isNullOrEmpty() && change == null && kind != "add") {
-            com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(file, true)
+            openWorkbenchFile(project, file, null)
             return
         }
         val after = readAction { if (file.isValid) FileDocumentManager.getInstance().getDocument(file) else null }
-        if (after == null) return
+        if (after == null) {
+            if (file.isValid) openWorkbenchFile(project, file, null)
+            else Messages.showInfoMessage(project, path, ui("文件已移除或尚未刷新"))
+            return
+        }
         DiffManager.getInstance().showDiff(project, SimpleDiffRequest(file.name, contents.create(project, before.orEmpty(), file.fileType),
             contents.create(project, after), ui("版本库"), ui("当前工作区")))
     } catch (error: Exception) {
