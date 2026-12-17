@@ -1,10 +1,10 @@
 # Workbench for Codex
 
-An independent, open-source tool window for running Codex in IntelliJ IDEA, WebStorm and Android Studio. It supports IntelliJ Platform builds 253 through 262.* (2025.3–2026.2). Attach files, steer a running task, queue follow-ups, review or restore changes, and draft Git commit messages. The interface supports English and Simplified Chinese.
+An independent, open-source tool window for running Codex in IntelliJ IDEA, WebStorm and Android Studio. It supports IntelliJ Platform builds 242 through 263.* (2024.2–2026.3). Attach files, steer a running task, queue follow-ups, review or restore changes, and draft Git commit messages. The interface supports English and Simplified Chinese.
 
 Install a compatible Codex CLI separately and sign in to your provider. The plugin uses the local app-server, and your provider may charge for model usage. The plugin asks for project permission before connecting. Inline completion is off by default. Read the [privacy notice](PRIVACY.md) before sharing code.
 
-To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The script uses its bundled Java runtime and Kotlin compiler. For release builds, pass the IntelliJ IDEA 2025.3 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
+To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The release build uses Android Studio 2026.2.3 with its bundled Java runtime and Kotlin 2.4 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
 
 ## Codex 工作台
 
@@ -13,7 +13,7 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 ## 安装
 
 1. 在 IDE 中打开 **Settings → Plugins**。
-2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.6.0.zip**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.6.1.zip**。
 3. 重启 IDE，打开右侧 **Codex 工作台**。
 
 工作台按项目记住窗口的打开状态。关闭项目或退出 IDE 时，保持工作台打开，下次进入该项目就会自动显示并按原有授权恢复最近的对话。手动收起工作台后，下次保持收起。窗口的位置、大小和停靠方式仍由 Studio 管理。
@@ -24,7 +24,7 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 
 使用前请阅读[隐私说明](PRIVACY.md)。插件免费，模型服务可能按提供方的规则收费。
 
-插件支持 IntelliJ 平台 253 至 262.*。WebStorm 和 IntelliJ IDEA 对应 2025.3、2026.1 和 2026.2 系列。Android Studio 请在 **Help → About** 中查看构建号，以 AI- 后的数字为准。
+插件支持 IntelliJ 平台 242 至 263.*，对应 WebStorm 和 IntelliJ IDEA 2024.2 至 2026.3。Android Studio 请在 **Help → About**（macOS 为 **Android Studio → About Android Studio**）查看构建号，例如 Stingray 1 Canary 6 的 AI-263 属于支持范围。
 
 ## 工作台字体
 
@@ -85,7 +85,7 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 .\build.ps1 -StudioHome 'D:\Android\Android Studio' -Test
 ```
 
-默认使用上述 Studio 的平台库。发布时追加 `-PlatformHome` 指定 IntelliJ IDEA 2025.3 的安装目录，并用 Plugin Verifier 检查各目标 IDE。测试覆盖发送模式、下一条消息预测、附件、审批回执、停止、Git 补丁回滚，以及通过本机 Codex 验证的当前轮插入。真实 Codex 测试使用本地模型测试服务和临时配置。
+默认使用上述 Studio 的平台库。发布时追加 `-PlatformHome` 指定 IntelliJ IDEA 2024.2 的安装目录，并用 Plugin Verifier 检查各目标 IDE。测试覆盖发送模式、下一条消息预测、附件、审批回执、停止、Git 补丁回滚，以及通过本机 Codex 验证的当前轮插入。真实 Codex 测试使用本地模型测试服务和临时配置。
 
 此版本支持同一项目聊天窗口中的一个活跃轮次。排队消息保存在当前 IDE 进程里。JetBrains 专属模型服务、跨文件的实时预测式编辑和产品专用入口仍有差异。
 

@@ -38,10 +38,20 @@ try {
         if (Test-Path -LiteralPath $modules -PathType Container) {
             Get-ChildItem -LiteralPath $modules -Filter 'intellij.platform.vcs*.jar' -File
         }
+        # 从 263 开始，Android Studio 把 VCS API 分到了单独的插件中。
+        $vcs = Join-Path $platformPath 'plugins\platform-vcs-plugin\lib'
+        if (Test-Path -LiteralPath $vcs -PathType Container) {
+            Get-ChildItem -LiteralPath $vcs -Filter '*.jar' -File -Recurse
+        }
     ).FullName -join [IO.Path]::PathSeparator
     $common = @('-no-stdlib', '-no-reflect', '-jvm-target', '21', '-jvm-default=no-compatibility')
-    # 253 和 261 的 Markdown 解析器将取消令牌标为实验性 API。
-    if ((Get-Content -LiteralPath (Join-Path $platformPath 'build.txt') -Raw) -match '-(253|261)\.') {
+    $build = Get-Content -LiteralPath (Join-Path $platformPath 'build.txt') -Raw
+    # 2024 年平台缺少新版 Kotlin 协程生成代码依赖的 SpillingKt。
+    if ($build -match '-(242|243)\.') {
+        $common += @('-language-version', '2.0', '-opt-in=kotlinx.coroutines.ExperimentalCoroutinesApi')
+    }
+    # 242 到 261 的 Markdown 解析器将取消令牌标为实验性 API。
+    if ($build -match '-(242|243|251|252|253|261)\.') {
         $common += '-opt-in=org.intellij.markdown.ExperimentalApi'
     }
     $sources = (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src\main\kotlin') -Filter '*.kt' -File -Recurse).FullName

@@ -148,7 +148,7 @@ class CodexSettingsPage : SearchableConfigurable {
         val input = JBTextField().also { field = it }
         val browse = JButton().apply {
             addActionListener {
-                FileChooser.chooseFile(FileChooserDescriptorFactory.singleFile().withTitle(ui("选择 Codex 可执行文件")),
+                FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor().withTitle(ui("选择 Codex 可执行文件")),
                     null, this, null) { file -> input.text = file.path }
             }
         }

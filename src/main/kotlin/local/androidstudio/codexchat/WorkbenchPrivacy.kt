@@ -1,6 +1,6 @@
 package local.androidstudio.codexchat
 
-import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.ide.impl.isTrusted
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
@@ -10,11 +10,11 @@ internal const val PROJECT_DATA_CONSENT = "local.codexChat.projectDataConsent.v1
 internal const val INLINE_DATA_CONSENT = "local.codexChat.inlineDataConsent.v1"
 
 internal fun canConnectCodex(project: Project): Boolean =
-    !project.isDisposed && TrustedProjects.isProjectTrusted(project) &&
+    !project.isDisposed && project.isTrusted() &&
         PropertiesComponent.getInstance(project).getBoolean(PROJECT_DATA_CONSENT, false)
 
 internal fun confirmCodexData(project: Project): Boolean {
-    if (!TrustedProjects.isProjectTrusted(project)) {
+    if (!project.isTrusted()) {
         Messages.showWarningDialog(project, ui("此项目处于安全模式。信任项目后才可使用 Codex。"), ui("Codex 数据与隐私"))
         return false
     }

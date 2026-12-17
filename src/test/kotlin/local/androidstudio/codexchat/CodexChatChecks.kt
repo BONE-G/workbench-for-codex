@@ -49,8 +49,20 @@ import javax.swing.TransferHandler
 import javax.swing.event.HyperlinkEvent
 import javax.swing.text.html.HTML
 import javax.swing.text.html.HTMLEditorKit
+import kotlin.system.exitProcess
 
-fun main(args: Array<String>) = runBlocking {
+fun main(args: Array<String>) {
+    // 242 的平台线程池在无界面测试结束后仍有非守护线程。只在独立测试进程里显式退出。
+    try {
+        runChecks(args)
+    } catch (error: Throwable) {
+        error.printStackTrace()
+        exitProcess(1)
+    }
+    exitProcess(0)
+}
+
+private fun runChecks(args: Array<String>) = runBlocking {
     val staging = Path.of(args[0])
     val source = Path.of(args[1])
     val sandbox = staging.resolve("test-project")

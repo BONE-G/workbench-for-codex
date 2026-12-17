@@ -7,7 +7,7 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBRadioButton
 import com.intellij.util.messages.Topic
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.StartupUiUtil
+import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.WrapLayout
 import java.awt.BorderLayout
 import java.awt.Component
@@ -38,7 +38,7 @@ internal data class WorkbenchFontSettings(
     fun resolve(): Font {
         if (!custom) return JBUI.Fonts.label()
         // 保存逻辑字号，切换显示缩放时重新计算，不把缩放后的值写回设置。
-        return StartupUiUtil.getFontWithFallback(family, Font.PLAIN, JBUI.scale(size).toFloat()).deriveFont(Font.PLAIN)
+        return UIUtil.getFontWithFallback(family, Font.PLAIN, JBUI.scale(size)).deriveFont(Font.PLAIN)
     }
 
     fun save(settings: PropertiesComponent) {

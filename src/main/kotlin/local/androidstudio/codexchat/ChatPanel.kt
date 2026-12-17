@@ -1125,7 +1125,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             availableModels = buildList {
                 add(ModelOption(ui("默认模型"), "", modelsVersion.firstOrNull { it.flag("isDefault") } ?: JsonObject()))
                 for (model in modelsVersion) {
-                    val id = model.str("model").ifBlank { model.str("id") }.ifBlank { continue }
+                    val id = model.str("model").ifBlank { model.str("id") }
+                    if (id.isBlank()) continue
                     add(ModelOption(model.str("displayName").ifBlank { id }, id, model))
                 }
             }

@@ -1,10 +1,10 @@
 <idea-plugin require-restart="true" url="https://github.com/BONE-G/workbench-for-codex">
   <id>local.androidstudio.codexchat</id>
   <name>Workbench for Codex</name>
-  <version>0.6.0</version>
+  <version>0.6.1</version>
   <vendor>BONE-G</vendor>
   <resource-bundle>messages.CodexWorkbenchBundle</resource-bundle>
-  <idea-version since-build="253" until-build="262.*"/>
+  <idea-version since-build="242" until-build="263.*"/>
   <depends>com.intellij.modules.platform</depends>
   <depends>com.intellij.modules.lang</depends>
   <depends>com.intellij.modules.vcs</depends>
@@ -21,7 +21,8 @@
   ]]></description>
   <change-notes><![CDATA[
     <ul>
-      <li>Support IntelliJ Platform 2025.3 through 2026.2, including WebStorm 2026.1.</li>
+      <li>Extend support to IntelliJ Platform 2024.2 through 2026.3, including Android Studio builds starting with AI-263.</li>
+      <li>Keep project trust checks, custom fonts and file selection compatible with older IDEs.</li>
       <li>Preview the next message in the empty composer. Press Tab to edit the suggestion or Esc to dismiss it. Use local suggestions by default, opt into model predictions or turn them off in Settings.</li>
       <li>Click linked filenames and line numbers in replies and tables to jump to the referenced code in the IDE.</li>
       <li>Preview image attachments as thumbnails in the composer. Click a thumbnail to open the original image.</li>

@@ -15,9 +15,9 @@ import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.ui.popup.JBPopupListener
 import com.intellij.openapi.ui.popup.LightweightWindowEvent
-import com.intellij.openapi.ui.popup.PopupShowOptions
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
+import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
@@ -33,6 +33,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Component
+import java.awt.Point
 import java.awt.event.ActionEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
@@ -170,7 +171,7 @@ internal class AttachmentPicker(
             })
             .createPopup().also {
                 popup = it
-                it.show(PopupShowOptions.aboveComponent(anchor))
+                it.show(RelativePoint(anchor, Point(0, -content.preferredSize.height)))
             }
     }
 
@@ -307,9 +308,9 @@ internal class AttachmentPicker(
     private fun browse(mode: Browse = Browse.FILES) {
         popup?.cancel()
         val descriptor = when (mode) {
-            Browse.FILES -> FileChooserDescriptorFactory.multiFilesOrDirs().withTitle(ui("添加文件和目录"))
-            Browse.IMAGES -> FileChooserDescriptorFactory.multiFiles().withTitle(ui("添加图片")).withFileFilter(::isImageAttachment)
-            Browse.AUDIO -> FileChooserDescriptorFactory.multiFiles().withTitle(ui("添加音频")).withFileFilter(::isAudioAttachment)
+            Browse.FILES -> FileChooserDescriptorFactory.createAllButJarContentsDescriptor().withTitle(ui("添加文件和目录"))
+            Browse.IMAGES -> FileChooserDescriptorFactory.createMultipleFilesNoJarsDescriptor().withTitle(ui("添加图片")).withFileFilter(::isImageAttachment)
+            Browse.AUDIO -> FileChooserDescriptorFactory.createMultipleFilesNoJarsDescriptor().withTitle(ui("添加音频")).withFileFilter(::isAudioAttachment)
         }
         FileChooser.chooseFiles(descriptor, project, anchor, active) { files ->
             for (file in files) attachFile(project, file)?.let(attach)
