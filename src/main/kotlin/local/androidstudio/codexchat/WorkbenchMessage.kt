@@ -4,11 +4,16 @@ import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.popup.Balloon
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.JBUI
@@ -40,6 +45,7 @@ import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.datatransfer.StringSelection
+import java.awt.event.MouseEvent
 import java.io.StringReader
 import java.net.URI
 import java.nio.file.Files
@@ -183,11 +189,7 @@ internal class MessageCard(
                         if (safeWebUrl(href)) {
                             BrowserUtil.browse(href)
                         } else if (href.startsWith("file:")) {
-                            val root = project.basePath ?: return@addHyperlinkListener
-                            scope.launch openFile@{
-                                val path = withContext(Dispatchers.IO) { projectFileLink(root, href) } ?: return@openFile
-                                if (!project.isDisposed) openWorkbenchAttachment(project, Attachment(path.fileName.toString(), path.toString()))
-                            }
+                            openFileLink(href, event.inputEvent as? MouseEvent)
                         }
                     }
                 }
@@ -200,6 +202,28 @@ internal class MessageCard(
             }
         }
         return true
+    }
+
+    private fun openFileLink(href: String, click: MouseEvent?) {
+        val root = project.basePath ?: return
+        scope.launch(Dispatchers.IO) {
+            val target = projectFileLink(root, href)
+            val file = target?.let {
+                val local = LocalFileSystem.getInstance()
+                local.findFileByNioFile(it.path) ?: local.refreshAndFindFileByNioFile(it.path)
+            }
+            withContext(Dispatchers.EDT) {
+                if (project.isDisposed) return@withContext
+                if (target != null && file != null && file.isValid) {
+                    openWorkbenchFile(project, file, target.line, target.column)
+                } else if (displayed.isShowing) {
+                    val point = click?.let { RelativePoint(it) } ?: RelativePoint.getCenterOf(displayed)
+                    val message = JBLabel(ui("无法打开链接，文件不存在或不在当前项目中。"))
+                    JBPopupFactory.getInstance().createBalloonBuilder(message).setFadeoutTime(3500)
+                        .createBalloon().show(point, Balloon.Position.above)
+                }
+            }
+        }
     }
 
     private fun showText(text: JTextComponent, visible: Boolean) {
@@ -240,19 +264,30 @@ private class WorkbenchFlavour : GFMFlavourDescriptor() {
     }
 }
 
-internal fun projectFileLink(root: String, href: String): Path? = runCatching {
-    val uri = URI(href)
-    if (uri.scheme != "file" || uri.rawAuthority != null || uri.path == null ||
-        uri.path.startsWith("//") || '\\' in uri.path) return null
+internal data class ProjectFileLink(val path: Path, val line: Int?, val column: Int)
+
+// 先分离 Codex 的 :行:列 或 #L行C列，避免 Windows 把行号当成文件名的一部分。
+private val linkPosition = Regex("""(?::|#L)(\d+)(?:[:C](\d+))?(?:-L\d+)?\z""")
+
+internal fun projectFileLink(root: String, href: String): ProjectFileLink? = runCatching {
+    val position = linkPosition.find(href)
+    val line = position?.groupValues?.get(1)?.toInt()
+    val column = position?.groups?.get(2)?.value?.toInt() ?: 1
+    if ((line != null && line < 1) || column < 1) return null
+    val uri = URI(if (position == null) href else href.substring(0, position.range.first))
+    if (uri.scheme != "file" || uri.rawAuthority != null || uri.rawQuery != null || uri.rawFragment != null ||
+        uri.path == null || uri.path.startsWith("//") || '\\' in uri.path) return null
     val base = Path.of(root).normalize()
     val file = Path.of(uri).normalize()
     if (!file.startsWith(base) || !Files.isRegularFile(file)) return null
-    file.toRealPath().takeIf { it.startsWith(base.toRealPath()) }
+    val actual = file.toRealPath()
+    if (!actual.startsWith(base.toRealPath())) return null
+    ProjectFileLink(actual, line, column)
 }.getOrNull()
 
 private fun renderMarkdown(text: String, cancellationToken: CancellationToken): RenderedMarkdown? = runCatching {
     val flavour = WorkbenchFlavour()
-    val tree = MarkdownParser(flavour, cancellationToken = cancellationToken).buildMarkdownTreeFromString(text as CharSequence)
+    val tree = MarkdownParser(flavour, cancellationToken = cancellationToken).buildMarkdownTreeFromString(text)
     val html = Jsoup.parseBodyFragment(HtmlGenerator(text, tree, flavour).generateHtml())
     // 将 Codex 返回的绝对路径保留成短链接，仅在点击后校验项目边界。
     for (link in html.select("a[href]")) {

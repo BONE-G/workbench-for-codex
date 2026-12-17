@@ -14,7 +14,7 @@ internal enum class WorkbenchLanguage(val id: String, val locale: Locale?) {
     STUDIO("studio", null), CHINESE("zh-CN", Locale.SIMPLIFIED_CHINESE), ENGLISH("en", Locale.ENGLISH);
 
     override fun toString() = when (this) {
-        STUDIO -> ui("跟随 Android Studio")
+        STUDIO -> ui("跟随 IDE 语言")
         CHINESE -> "简体中文"
         ENGLISH -> "English"
     }

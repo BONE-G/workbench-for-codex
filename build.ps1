@@ -1,11 +1,13 @@
 param(
     [string]$StudioHome = 'D:\Android\Android Studio',
     [string]$OutputDir = (Join-Path $PSScriptRoot 'build'),
-    [switch]$Test
+    [switch]$Test,
+    [string]$PlatformHome = $StudioHome
 )
 
 $ErrorActionPreference = 'Stop'
 $studioPath = (Resolve-Path -LiteralPath $StudioHome).ProviderPath
+$platformPath = (Resolve-Path -LiteralPath $PlatformHome).ProviderPath
 $outputPath = [IO.Path]::GetFullPath($OutputDir)
 $java = Join-Path $studioPath 'jbr\bin\java.exe'
 $jar = Join-Path $studioPath 'jbr\bin\jar.exe'
@@ -28,11 +30,20 @@ function Invoke-KotlinCompiler([string[]]$Arguments, [string]$ArgumentFile) {
 }
 
 try {
+    # 发布时用最低支持版本的 API 和运行库编译，避免引用新 IDE 才有的接口。
     $classPath = @(
-        Get-ChildItem -LiteralPath (Join-Path $studioPath 'lib') -Filter '*.jar' -File
-        Get-Item -LiteralPath (Join-Path $kotlin 'kotlin-stdlib.jar')
+        Get-ChildItem -LiteralPath (Join-Path $platformPath 'lib') -Filter '*.jar' -File
+        # 2025.3 将补丁读取和提交窗口等 VCS 实现放在单独的模块目录。
+        $modules = Join-Path $platformPath 'lib\modules'
+        if (Test-Path -LiteralPath $modules -PathType Container) {
+            Get-ChildItem -LiteralPath $modules -Filter 'intellij.platform.vcs*.jar' -File
+        }
     ).FullName -join [IO.Path]::PathSeparator
     $common = @('-no-stdlib', '-no-reflect', '-jvm-target', '21', '-jvm-default=no-compatibility')
+    # 253 和 261 的 Markdown 解析器将取消令牌标为实验性 API。
+    if ((Get-Content -LiteralPath (Join-Path $platformPath 'build.txt') -Raw) -match '-(253|261)\.') {
+        $common += '-opt-in=org.intellij.markdown.ExperimentalApi'
+    }
     $sources = (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src\main\kotlin') -Filter '*.kt' -File -Recurse).FullName
     Invoke-KotlinCompiler ($common + @('-classpath', $classPath, '-d', $classes) + $sources) (Join-Path $staging 'compile.txt')
     if ($Test) {

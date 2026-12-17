@@ -177,6 +177,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
     private var clientPath: Path? = null
     private var workbenchVisible = false
     private var modelRequest: Job? = null
+    private var prediction: NextMessageRequest? = null
     private var signingIn = false
     private val idleTimer = Timer(CODEX_IDLE_TIMEOUT_MS) { releaseIdleClient() }.apply { isRepeats = false }
     private var threadId: String? = null
@@ -264,6 +265,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
     fun windowVisibilityChanged(visible: Boolean) {
         if (visible == workbenchVisible || project.isDisposed) return
         workbenchVisible = visible
+        if (!visible) view?.composer?.dismissSuggestion()
         updateIdleTimer()
         if (!visible || connected || busy || historyIssue?.readOnly == false) return
         // 只在窗口实际显示时恢复会话。空白工作台在首次操作时再启动进程。
@@ -324,6 +326,19 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         connect()
         if (threadId == null && previousId != null && !busy && messages.isEmpty()) {
             resume(previousId, "")
+        }
+    }
+
+    suspend fun predictNextMessage(exchange: CompletedExchange, model: String): String? {
+        val rpc = client?.takeIf { it.alive } ?: return null
+        if (busy || !workbenchVisible || !canSendToThread || !canConnectCodex(project) ||
+            PredictionMode.read() != PredictionMode.MODEL) return null
+        val request = NextMessageRequest()
+        prediction = request
+        return try {
+            request.predict(rpc, cwdString(), model, exchange)
+        } finally {
+            if (prediction === request) prediction = null
         }
     }
 
@@ -731,6 +746,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         if (Messages.showYesNoDialog(project,
                 ui("撤回此项目的数据发送授权并断开 Codex？"), ui("Codex 数据与隐私"),
                 ui("撤回授权"), ui("取消"), Messages.getQuestionIcon()) != Messages.YES) return
+        view?.composer?.dismissSuggestion()
         properties.unsetValue(PROJECT_DATA_CONSENT)
         project.getServiceIfCreated(InlineCodexSession::class.java)?.cancelSuggestion()
         val previous = client
@@ -1014,6 +1030,8 @@ internal class ChatSession(private val project: Project, private val scope: Coro
             }
             return
         }
+        // 预测与聊天复用连接，临时会话的事件不能改变当前任务状态。
+        if (message.method == "turn/completed") prediction?.receive(p)
         if (historyIssue != null || (p.str("threadId").isNotBlank() && p.str("threadId") != threadId)) return
         when (message.method) {
             "turn/started" -> beginTurn(p.obj("turn").str("id"))
@@ -1067,7 +1085,15 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         val outcome = TurnOutcome.from(completed.str("status"))
         val failure = completed.obj("error").str("message").takeIf { outcome == TurnOutcome.FAILED && it.isNotBlank() }
         val message = failure?.let { WorkbenchText(it) } ?: outcome.title
+        val draft = visibleStart
+        val model = activeModel
+        val hasChanges = turnEdits.isNotEmpty() || !turnDiff.isNullOrBlank()
+        val suggest = outcome == TurnOutcome.COMPLETED && !stopping && !nonSteerable && workbenchVisible &&
+            outgoing.isEmpty() && pendingSteers.isEmpty() && failedDraft == null
         finishActiveTurn(completed.str("id"), outcome, message)
+        if (!suggest || draft == null || busy || !canSendToThread) return
+        val exchange = completedExchange(draft, messages.values, hasChanges) ?: return
+        view?.offerNextMessage(exchange, model)
     }
 
     private fun finishActiveTurn(id: String?, outcome: TurnOutcome, message: WorkbenchText) {

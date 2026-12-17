@@ -1,6 +1,6 @@
 # Workbench for Codex privacy notice
 
-Version 0.5.3 · 2026-12-15 · Maintained by [BONE-G](https://github.com/BONE-G)
+Version 0.6.0 · 2026-12-16 · Maintained by [BONE-G](https://github.com/BONE-G)
 
 ## Where data goes
 
@@ -9,6 +9,7 @@ The plugin connects to a locally installed Codex process in a trusted project af
 - When you open the workbench, it can check sign-in status, list models and resume the last conversation for the project. Codex handles authentication and conversation history.
 - Chat, review and editing requests can include prompts, paths, editor selections, unsaved text, images, audio, skill references and file contents. Depending on permissions, the agent may read more files, execute commands, change files and use network services. Check the selected access mode before starting a task.
 - Commit message generation passes the selected file names, a diff excerpt and the chosen prompt to Codex.
+- Next message suggestions use local rules by default and make no additional model requests. If you select **Use current model**, the plugin may send one additional request after a completed turn. It uses up to 800 characters of the latest sent message and 1,800 of the final reply in a temporary read-only thread. It does not append the unsent draft or attachments. Provider charges and retention terms may apply. Suggestions stay out of your conversation until you accept and send them. You can disable suggestions in **Settings → Tools → Codex Workbench**.
 - Inline completion is disabled by default and requires a separate opt-in. When enabled in an authorized project, it can send a file name and code around the caret as you edit, up to 4,500 characters before and 1,600 after the caret.
 
 Checks for common credential patterns and sensitive file names cover some inputs only. They cannot detect every secret or prevent independent tool access. Avoid sending secrets or data you may not share.
@@ -28,6 +29,8 @@ For general questions, use [the project issue tracker](https://github.com/BONE-G
 本插件在受信任的项目中获得授权后连接本机 Codex。打开工作台时可以查询登录状态、模型和最近对话。插件没有开发者运营的模型中转或统计服务。Codex 可将请求交给配置的模型提供方，并按权限访问文件、执行命令、联网或调用 MCP 等工具。各服务依照自己的规则处理和保存数据。
 
 聊天、审阅和编辑可能发送指令、路径、选区、未保存文本、文件内容、图片、音频和技能引用。生成提交信息会使用所选文件名、差异片段和提示词。行内补全默认关闭，另行授权后可在编辑时发送文件名、光标前最多 4,500 个字符和后最多 1,600 个字符。常见凭据检查无法拦截所有秘密，也无法限制代理独立读取文件。
+
+下一条消息预测默认仅使用本地规则，不额外请求模型。手动选择 **使用当前模型** 后，每轮结束时最多额外请求一次，使用本轮最近一次已发送消息的末尾 800 个字符和最终回复的末尾 1,800 个字符。插件通过临时只读会话请求预测，不附加未发送的草稿或附件。模型服务可能计费，并依其规则保留数据。采纳建议并发送后，消息才会出现在对话中。可在 **设置 → 工具 → Codex 工作台** 中关闭预测。
 
 IDE 保存偏好、授权选择、提示词模板、窗口状态和最近对话标识。已选的完整访问可在重启后继续生效，可在工作台调整。排队消息保留在内存中。粘贴的截图副本可能留在 IDE 系统目录供历史预览。工作台菜单可以清理此前启动会话留下的截图，清理后相关预览可能失效。
 

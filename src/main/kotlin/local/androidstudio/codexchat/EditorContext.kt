@@ -136,6 +136,7 @@ internal class CommitGenerationSettings : JPanel(BorderLayout(0, JBUI.scale(4)))
 class CodexSettingsPage : SearchableConfigurable {
     private var field: JBTextField? = null
     private var inline: JBCheckBox? = null
+    private var prediction: ComboBox<PredictionMode>? = null
     private var language: ComboBox<WorkbenchLanguage>? = null
     private var fontSettings: WorkbenchFontPanel? = null
     private var commitSettings: CommitGenerationSettings? = null
@@ -157,6 +158,10 @@ class CodexSettingsPage : SearchableConfigurable {
         }
         val intro = JBLabel().apply { labelFor = input }
         val executableHelp = JBLabel()
+        val predictionMode = ComboBox(PredictionMode.entries.toTypedArray()).also { prediction = it }
+        val predictionLabel = JBLabel().apply { labelFor = predictionMode }
+        val predictionHelp = JBLabel()
+        val predictionPrivacy = JBLabel()
         val inlineOption = JBCheckBox().also { inline = it }
         val inlineHelp = JBLabel()
         val inlinePause = JBLabel()
@@ -182,6 +187,14 @@ class CodexSettingsPage : SearchableConfigurable {
             add(javax.swing.Box.createVerticalStrut(JBUI.scale(12)))
             add(fontOptions)
             add(javax.swing.Box.createVerticalStrut(JBUI.scale(12)))
+            add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
+                alignmentX = java.awt.Component.LEFT_ALIGNMENT
+                add(predictionLabel)
+                add(predictionMode)
+            })
+            add(predictionHelp)
+            add(predictionPrivacy)
+            add(javax.swing.Box.createVerticalStrut(JBUI.scale(12)))
             add(inlineOption)
             add(inlineHelp)
             add(inlinePause)
@@ -191,10 +204,13 @@ class CodexSettingsPage : SearchableConfigurable {
         refreshLabels = {
             browse.text = ui("浏览…")
             intro.text = ui("Codex 可执行文件")
-            executableHelp.text = ui("留空时从 PATH 或 Studio 已安装的 Codex 代理查找。")
+            executableHelp.text = ui("留空时从 PATH 或当前 IDE 已安装的 Codex 代理查找。")
             languageLabel.text = ui("语言")
             fontOptions.refreshLabels()
             languageHelp.text = ui("点击应用后，工作台立即切换语言。")
+            predictionLabel.text = ui("下一条消息预测")
+            predictionHelp.text = ui("默认只在本地生成建议。按 Tab 填入草稿，按 Esc 忽略。")
+            predictionPrivacy.text = ui("使用模型时，每轮最多额外发送一次本轮提问和回复片段，可能产生费用。")
             inlineOption.text = ui("启用编辑器行内代码补全")
             inlineHelp.text = ui("停下输入后，Codex 读取光标附近的代码并显示灰色建议。按 Tab 接受。")
             inlinePause.text = ui("工作台有任务运行时，暂停后台补全。")
@@ -212,6 +228,7 @@ class CodexSettingsPage : SearchableConfigurable {
         return field?.text?.trim().orEmpty() != settings.getValue(EXECUTABLE_KEY).orEmpty() ||
             (inline?.isSelected == true) != (settings.getBoolean(INLINE_KEY, false) &&
                 settings.getBoolean(INLINE_DATA_CONSENT, false)) ||
+            prediction?.selectedItem != PredictionMode.read(settings) ||
             (language?.selectedItem ?: workbenchLanguage()) != workbenchLanguage() ||
             fontSettings?.let { it.snapshot() != WorkbenchFontSettings.read(settings) } == true ||
             commitSettings?.isModified(settings) == true
@@ -220,6 +237,7 @@ class CodexSettingsPage : SearchableConfigurable {
         val settings = PropertiesComponent.getInstance()
         field?.text = settings.getValue(EXECUTABLE_KEY).orEmpty()
         inline?.isSelected = settings.getBoolean(INLINE_KEY, false) && settings.getBoolean(INLINE_DATA_CONSENT, false)
+        prediction?.selectedItem = PredictionMode.read(settings)
         language?.selectedItem = workbenchLanguage()
         fontSettings?.restore(WorkbenchFontSettings.read(settings))
         commitSettings?.reset()
@@ -243,6 +261,12 @@ class CodexSettingsPage : SearchableConfigurable {
         settings.setValue(EXECUTABLE_KEY, value, "")
         settings.setValue(INLINE_KEY, enableInline, false)
         settings.setValue(INLINE_DATA_CONSENT, enableInline, false)
+        val mode = prediction?.selectedItem as? PredictionMode
+        if (mode != null && mode != PredictionMode.read(settings)) {
+            settings.setValue(PredictionMode.KEY, mode.name, PredictionMode.LOCAL.name)
+            ApplicationManager.getApplication().messageBus
+                .syncPublisher(PredictionSettingsListener.TOPIC).predictionSettingsChanged()
+        }
         commitSettings?.save()
         val font = fontSettings?.snapshot()
         if (font != null && font != WorkbenchFontSettings.read(settings)) {
@@ -256,6 +280,7 @@ class CodexSettingsPage : SearchableConfigurable {
     override fun disposeUIResources() {
         field = null
         inline = null
+        prediction = null
         language = null
         fontSettings = null
         commitSettings = null

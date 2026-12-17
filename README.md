@@ -1,36 +1,46 @@
 # Workbench for Codex
 
-An independent, open-source tool window for running Codex in Android Studio. Attach files, steer a running task, queue follow-ups, review or restore changes, and draft Git commit messages. The interface supports English and Simplified Chinese.
+An independent, open-source tool window for running Codex in IntelliJ IDEA, WebStorm and Android Studio. It supports IntelliJ Platform builds 253 through 262.* (2025.3–2026.2). Attach files, steer a running task, queue follow-ups, review or restore changes, and draft Git commit messages. The interface supports English and Simplified Chinese.
 
 Install a compatible Codex CLI separately and sign in to your provider. The plugin uses the local app-server, and your provider may charge for model usage. The plugin asks for project permission before connecting. Inline completion is off by default. Read the [privacy notice](PRIVACY.md) before sharing code.
 
-To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The script uses its bundled Java runtime and Kotlin compiler. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
+To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The script uses its bundled Java runtime and Kotlin compiler. For release builds, pass the IntelliJ IDEA 2025.3 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
 
 ## Codex 工作台
 
-在 Android Studio 里用 Codex 编码、规划和审阅改动。工作台通过本机 Codex app-server 连接你的 Codex 账号，也支持添加编辑器上下文、在运行中补充消息和处理审批。
+在 IntelliJ IDEA、WebStorm 和 Android Studio 中用 Codex 编码、规划和审阅改动。工作台通过本机 Codex app-server 连接你的 Codex 账号，也支持添加编辑器上下文、在运行中补充消息和处理审批。
 
 ## 安装
 
-1. 在 Android Studio 打开 **Settings → Plugins**。
-2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.5.9.zip**。
-3. 重启 Studio，打开右侧 **Codex 工作台**。
+1. 在 IDE 中打开 **Settings → Plugins**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.6.0.zip**。
+3. 重启 IDE，打开右侧 **Codex 工作台**。
 
-工作台按项目记住窗口的打开状态。关闭项目或退出 Studio 时，保持工作台打开，下次进入该项目就会自动显示并按原有授权恢复最近的对话。手动收起工作台后，下次保持收起。窗口的位置、大小和停靠方式仍由 Studio 管理。
+工作台按项目记住窗口的打开状态。关闭项目或退出 IDE 时，保持工作台打开，下次进入该项目就会自动显示并按原有授权恢复最近的对话。手动收起工作台后，下次保持收起。窗口的位置、大小和停靠方式仍由 Studio 管理。
 
 空白工作台按需启动 Codex。收起窗口并空闲 2 分钟后，工作台会关闭该项目的聊天进程，保留输入框草稿和附件。任务运行、等待审批或消息排队时不会回收。重新展开会自动连接原对话。已启用的行内补全独立运行，连续 2 分钟未使用也会释放进程。
 
-插件从 PATH 或 Studio 已下载的 ACP 代理中查找 Codex。也可以在 **Settings → Tools → Codex 工作台** 指定 Codex 可执行文件。已有 Codex 登录由 CLI 读取。需要登录时，在聊天的 **⋯** 菜单选择 **使用 ChatGPT 登录**，在浏览器中完成登录。
+插件从 PATH 或当前 IDE 已下载的 ACP 代理中查找 Codex。也可以在 **Settings → Tools → Codex 工作台** 指定 Codex 可执行文件。已有 Codex 登录由 CLI 读取。需要登录时，在聊天的 **⋯** 菜单选择 **使用 ChatGPT 登录**，在浏览器中完成登录。
 
 使用前请阅读[隐私说明](PRIVACY.md)。插件免费，模型服务可能按提供方的规则收费。
 
-构建和验证使用 Android Studio 2026.2.3，构建号 262.10968.63.2623.17021952。插件声明支持 262 平台。
+插件支持 IntelliJ 平台 253 至 262.*。WebStorm 和 IntelliJ IDEA 对应 2025.3、2026.1 和 2026.2 系列。Android Studio 请在 **Help → About** 中查看构建号，以 AI- 后的数字为准。
 
 ## 工作台字体
 
-打开 **Settings → Tools → Codex 工作台 → 工作台字体**。默认选择 **跟随系统设置**，沿用 Android Studio 界面字体。选择 **自定义** 可预览字体和字号（10–32，初始值 16）。点击 **应用** 后，已打开的工作台会立即更新，编辑器和其他插件的字体保持原样。切回跟随模式后仍保留上次的自定义选择。
+打开 **Settings → Tools → Codex 工作台 → 工作台字体**。默认选择 **跟随系统设置**，沿用当前 IDE 的界面字体。选择 **自定义** 可预览字体和字号（10–32，初始值 16）。点击 **应用** 后，已打开的工作台会立即更新，编辑器和其他插件的字体保持原样。切回跟随模式后仍保留上次的自定义选择。
 
 聊天正文、代码块、长路径和表格内容随窗口宽度换行。复制消息或应用代码块时保留原文。
+
+## 下一条消息预测
+
+工作台在本轮成功结束、输入框为空且没有排队消息时，根据本轮对话显示一条灰色建议。按 **Tab** 或点击 **Tab** 按钮把建议填入草稿，编辑后按 Enter 发送。按 Esc、直接输入或添加附件即可忽略。建议不会自动发送、插入当前轮或加入队列。
+
+在 **Settings → Tools → Codex 工作台 → 下一条消息预测** 中可选择以下模式。
+
+- **仅本地建议** 为默认值。工作台根据本轮提问、回复及改动情况匹配下一步，不额外调用模型。没有合适建议时保持原提示。
+- **使用当前模型** 会通过当前 Codex 连接为完成的对话额外请求一次预测，可能增加用量。没有返回可用建议时使用本地建议。
+- **关闭** 会停止预测并清除未采纳的建议，保留已输入的草稿。
 
 ## 任务操作
 
@@ -60,7 +70,7 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 
 - **历史**在当前工作台内显示本项目的任务。输入关键词筛选标题，单击任务或用上下方向键选中后按 Enter 打开。按 Esc 或点左上角的返回箭头可回到原对话，保留草稿和附件。
 - 其他窗口占用对话时，工作台会以只读方式显示已保存的消息。在输入框内点 **重试连接** 可刷新记录并重新尝试连接原对话，也可以点 **在新分支中继续** 保留原对话并创建独立分支。草稿和附件会保留，需手动发送。
-- 历史回复在独立线程中排版，点击本地文件链接可在编辑器中打开当前项目内的文件。菜单提供创建分支、重命名和归档。
+- 历史回复在独立线程中排版。点击回复或表格里的文件名、行号链接，可在编辑器中打开当前项目的文件。链接带有 `:行号`、`:行号:列号` 或 `#L行号` 时会直接定位到对应代码。菜单提供创建分支、重命名和归档。
 - 右键编辑器可以加入整份文件或选区，也可以准备解释、修复、重构、生成代码、测试和文档注释的请求。
 - `/plan` 切换计划模式，`/review` 审阅未提交的 Git 改动，`/compact` 压缩上下文，`/skills` 加入技能，`/mcp` 显示 MCP 连接。
 - 每轮改动以可折叠的卡片留在消息流中。点击文件名查看当前工作区差异，点击 **恢复…** 可在本轮补丁可用时对照修改前后并选择差异块。新建、删除和重命名等结构性变更按整个文件恢复。Git 会先校验所选补丁。
@@ -75,7 +85,7 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 .\build.ps1 -StudioHome 'D:\Android\Android Studio' -Test
 ```
 
-测试覆盖发送模式、附件、审批回执、停止、Git 补丁回滚，以及通过本机 Codex 验证的当前轮插入。真实 Codex 测试使用本地模型测试服务和临时配置。
+默认使用上述 Studio 的平台库。发布时追加 `-PlatformHome` 指定 IntelliJ IDEA 2025.3 的安装目录，并用 Plugin Verifier 检查各目标 IDE。测试覆盖发送模式、下一条消息预测、附件、审批回执、停止、Git 补丁回滚，以及通过本机 Codex 验证的当前轮插入。真实 Codex 测试使用本地模型测试服务和临时配置。
 
 此版本支持同一项目聊天窗口中的一个活跃轮次。排队消息保存在当前 IDE 进程里。JetBrains 专属模型服务、跨文件的实时预测式编辑和产品专用入口仍有差异。
 

@@ -247,7 +247,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private var historyRequest: Job? = null
     private var pendingAttachmentImports = 0
     private val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-    val composer = JBTextArea(3, 24).apply {
+    val composer = MessageComposer().apply {
         lineWrap = true
         wrapStyleWord = true
         isOpaque = false
@@ -436,6 +436,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         }, this)
         val connection = ApplicationManager.getApplication().messageBus.connect(this)
         connection.subscribe(WorkbenchLanguageListener.TOPIC, WorkbenchLanguageListener { refreshLanguage() })
+        connection.subscribe(PredictionSettingsListener.TOPIC, PredictionSettingsListener { composer.dismissSuggestion() })
         connection.subscribe(WorkbenchFontListener.TOPIC, WorkbenchFontListener { refreshFonts() })
         connection.subscribe(UISettingsListener.TOPIC, UISettingsListener { refreshFonts() })
         render()
@@ -465,6 +466,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     }
 
     private fun refreshLanguage() {
+        composer.dismissSuggestion()
         localizedControls.forEach { it() }
         contextPopup?.cancel()
         historyPage.refreshLanguage()
@@ -492,13 +494,22 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         composer.requestFocusInWindow()
     }
 
+    fun offerNextMessage(exchange: CompletedExchange, model: String) {
+        if (historyPage.isVisible || attachments.isNotEmpty() || pendingAttachmentImports > 0 ||
+            suggestionArea.isVisible || contextPopup != null) return
+        composer.offerSuggestion(scope, PredictionMode.read(), exchange) { session.predictNextMessage(exchange, model) }
+    }
+
     private fun setupComposer() {
         bind(KeyEvent.VK_ENTER, 0, "send") {
             if (suggestionArea.isVisible && suggestions.selectedIndex >= 0) chooseSuggestion() else submit(false)
         }
         bind(KeyEvent.VK_ENTER, KeyEvent.CTRL_DOWN_MASK, "steer") { submit(true) }
         bind(KeyEvent.VK_ENTER, KeyEvent.SHIFT_DOWN_MASK, "newline") { composer.replaceSelection("\n") }
-        bind(KeyEvent.VK_ESCAPE, 0, "hideSuggestions") { hideSuggestions() }
+        bind(KeyEvent.VK_ESCAPE, 0, "hideSuggestions") {
+            hideSuggestions()
+            composer.dismissSuggestion()
+        }
         bind(KeyEvent.VK_DOWN, 0, "nextSuggestion") {
             if (suggestionArea.isVisible) selectSuggestion(1) else moveCaret("caret-down")
         }
@@ -635,6 +646,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     }
 
     private fun addAttachments(items: List<Attachment>) {
+        if (items.isNotEmpty()) composer.dismissSuggestion()
         var reachedLimit = false
         for (item in items) {
             if (attachments.size >= ATTACHMENT_LIMIT && !attachments.containsKey(item.key)) {
@@ -859,7 +871,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         modeButton.text = turnOptions.mode.toString()
         modeButton.icon = AllIcons.General.ArrowDown
         modeButton.toolTipText = ui("任务模式")
-        composer.emptyText.text = when (turnOptions.mode) {
+        composer.placeholder = when (turnOptions.mode) {
             ChatMode.AGENT -> ui("描述要修改或实现的内容，输入 @ 引用文件")
             ChatMode.PLAN -> ui("描述目标和约束，输入 @ 补充上下文")
             ChatMode.CHAT -> ui("提问或请 Codex 解释代码，输入 @ 引用文件")
@@ -968,6 +980,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private fun showHistory() {
         if (session.busy || session.queued.isNotEmpty() || !confirmCodexData(project)) return
         // 只切换当前项目工作台里的页面，不让 IDE 按全局焦点决定历史窗口的位置。
+        composer.dismissSuggestion()
         val opening = !historyPage.isVisible
         pages.show(root, "history")
         historyPage.startLoading(opening)
@@ -1070,6 +1083,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     )
 
     private fun renderControls() {
+        if (session.busy || !session.hasThread || !session.canSendToThread || pendingAttachmentImports > 0 ||
+            session.composerError != null) composer.dismissSuggestion()
         val heading = if (session.historyLoading) session.status else session.title
         if (header.text != heading) {
             header.text = heading
@@ -1363,6 +1378,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         contextPopup?.cancel()
         mcpPopup?.cancel()
         waitTimer.stop()
+        composer.dismissSuggestion()
         renderTimer.stop()
         scope.cancel()
         imageButtons.clear()

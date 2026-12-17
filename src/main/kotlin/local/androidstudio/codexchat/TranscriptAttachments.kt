@@ -7,6 +7,7 @@ import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -108,6 +109,10 @@ internal fun openWorkbenchAttachment(project: Project, attachment: Attachment) {
         return
     }
     val line = attachment.lines?.substringBefore('–')?.substringBefore('-')?.toIntOrNull()
+    openWorkbenchFile(project, file, line)
+}
+
+internal fun openWorkbenchFile(project: Project, file: VirtualFile, line: Int?, column: Int = 1) {
     if (line == null) FileEditorManager.getInstance(project).openFile(file, true)
-    else OpenFileDescriptor(project, file, (line - 1).coerceAtLeast(0), 0).navigate(true)
+    else OpenFileDescriptor(project, file, (line - 1).coerceAtLeast(0), column - 1).navigate(true)
 }

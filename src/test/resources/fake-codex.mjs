@@ -23,6 +23,14 @@ input.on("line", (line) => {
       reply(id, {userAgent: "test-codex"});
       break;
     case "thread/start":
+      if (params.ephemeral) {
+        if (params.model !== "fixture-model" || params.approvalPolicy !== "never" ||
+            params.sandbox !== "read-only" || params.config?.project_doc_max_bytes !== 0 ||
+            params.config?.features?.shell_tool !== false || params.environments?.length !== 0) {
+          reject(id, "Invalid prediction settings");
+        } else reply(id, {thread: {id: "prediction", ephemeral: true}});
+        break;
+      }
       reply(id, {thread: {id: "fixture-thread", turns: []}, model: "fixture-model"});
       break;
     case "thread/resume": {
@@ -49,7 +57,26 @@ input.on("line", (line) => {
         occupied = false;
       }
       break;
+    case "thread/unsubscribe":
+      if (params.threadId === "prediction") event("fixture/predictionReleased", {});
+      reply(id, {});
+      break;
     case "turn/start":
+      if (params.threadId === "prediction") {
+        const context = JSON.parse(params.input[0].text);
+        if (params.input.length !== 1 || context.user !== "查一下原因" || context.assistant !== "问题在 Example.kt" ||
+            !params.outputSchema?.properties?.message || Object.keys(context).length !== 2) {
+          reject(id, "Unexpected prediction input");
+          break;
+        }
+        const finished = {id: "prediction-turn", status: "completed", items: [
+          {type: "agentMessage", text: JSON.stringify({message: "再看一下调用链"})},
+        ]};
+        event("turn/completed", {threadId: "fixture-thread", turn: {...finished, status: "failed"}});
+        event("turn/completed", {threadId: "prediction", turn: finished});
+        reply(id, {turn: {id: finished.id, status: "inProgress"}});
+        break;
+      }
       if (turn !== null) {
         reject(id, "There is already an active turn");
         break;

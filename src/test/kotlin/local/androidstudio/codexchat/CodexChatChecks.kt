@@ -11,7 +11,10 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.IconLoader
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.util.ui.JBUI
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.awt.BorderLayout
@@ -22,6 +25,7 @@ import java.awt.datatransfer.Transferable
 import java.awt.datatransfer.UnsupportedFlavorException
 import java.awt.event.ActionEvent
 import java.awt.event.KeyEvent
+import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import java.io.File
 import java.io.StringWriter
@@ -42,6 +46,7 @@ import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import javax.swing.TransferHandler
+import javax.swing.event.HyperlinkEvent
 import javax.swing.text.html.HTML
 import javax.swing.text.html.HTMLEditorKit
 
@@ -60,6 +65,8 @@ fun main(args: Array<String>) = runBlocking {
     checkTaskHistoryPanel()
     checkComposerNotice()
     checkHistoryMarkdown(sandbox)
+    checkCodeLinks(sandbox)
+    checkNextMessage()
     checkWorkbenchLayout(this)
     checkMediaTransfer(staging)
     checkImageThumbnails(staging)
@@ -236,12 +243,13 @@ private suspend fun checkHistoryMarkdown(workspace: Path) {
         val links = doc.getIterator(HTML.Tag.A)
         check(links.isValid) { html }
         val href = links.attributes.getAttribute(HTML.Attribute.HREF).toString()
-        check(projectFileLink(workspace.toString(), href) == report.toRealPath()) { href }
+        check(projectFileLink(workspace.toString(), href) == ProjectFileLink(report.toRealPath(), null, 1)) { href }
         links.next()
         check(links.isValid && links.attributes.getAttribute(HTML.Attribute.HREF).toString().endsWith("/D:/Example/detail.png")) { html }
         check(rendered.snippet?.trim() == "val ok = true")
         val outside = Files.writeString(workspace.parent.resolve("outside.txt"), "outside")
         check(projectFileLink(workspace.toString(), outside.toUri().toString()) == null)
+        check(projectFileLink(workspace.toString(), outside.toUri().toString() + ":10") == null)
         check(projectFileLink(workspace.toString(), "file://server/share/test.txt") == null)
         check(projectFileLink(workspace.toString(), "file:////server/share/test.txt") == null)
         check(projectFileLink(workspace.toString(), "https://example.invalid") == null)
@@ -249,6 +257,57 @@ private suspend fun checkHistoryMarkdown(workspace: Path) {
         renderer.dispose()
     }
     println("History Markdown, Chinese lists, code blocks and project-only links passed")
+}
+
+private suspend fun checkCodeLinks(workspace: Path) {
+    val file = Files.writeString(workspace.resolve("示例 文件.kt"), "val text = 1\n".repeat(50)).toRealPath()
+    val path = file.toString().replace('\\', '/')
+    val source = """
+        文件 [示例 文件.kt](<$path:12>)
+
+        | 位置 | 说明 |
+        | --- | --- |
+        | [第 12 行](<$path:12>) | 甲 |
+        | [第 24 行](<$path:24:3>) | 乙 |
+        | [第 36 行](<$path#L36>) | 丙 |
+    """.trimIndent()
+    val renderer = WorkbenchMarkdown()
+    val document = try {
+        checkNotNull(renderer.render(source)).document
+    } finally {
+        renderer.dispose()
+    }
+    val hrefs = mutableListOf<String>()
+    SwingUtilities.invokeAndWait {
+        val pane = JEditorPane().apply {
+            editorKit = HTMLEditorKit()
+            isEditable = false
+            this.document = document
+            setSize(460, 800)
+            addHyperlinkListener { if (it.eventType == HyperlinkEvent.EventType.ACTIVATED) hrefs.add(it.description) }
+        }
+        val link = document.getIterator(HTML.Tag.A)
+        while (link.isValid) {
+            val point = pane.modelToView2D((link.startOffset + link.endOffset) / 2)
+            pane.dispatchEvent(MouseEvent(pane, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(), 0,
+                point.centerX.toInt(), point.centerY.toInt(), 1, false, MouseEvent.BUTTON1))
+            link.next()
+        }
+    }
+    val root = workspace.toString()
+    check(hrefs.map { projectFileLink(root, it) } == listOf(
+        ProjectFileLink(file, 12, 1), ProjectFileLink(file, 12, 1),
+        ProjectFileLink(file, 24, 3), ProjectFileLink(file, 36, 1),
+    )) { hrefs }
+    val url = file.toUri().toString()
+    check(projectFileLink(root, "$url#L8C2") == ProjectFileLink(file, 8, 2))
+    check(projectFileLink(root, "$url#L13-L20") == ProjectFileLink(file, 13, 1))
+    for (suffix in listOf(":0", ":3:0", ":9999999999999", "#L0", "#note", "?url=x:8")) {
+        check(projectFileLink(root, url + suffix) == null) { suffix }
+    }
+    check(projectFileLink(root, "file://server/share/test.kt:2") == null)
+    check(projectFileLink(root, workspace.resolve("missing.kt").toUri().toString() + ":4") == null)
+    println("Swing filename and table clicks, source positions and rejected links passed")
 }
 
 @Suppress("OVERRIDE_DEPRECATION")
@@ -533,7 +592,7 @@ private fun checkLocalization() {
     check(WorkbenchLanguage.fromId(null) == WorkbenchLanguage.STUDIO)
     check(WorkbenchLanguage.fromId("zh-CN").locale == Locale.SIMPLIFIED_CHINESE)
     check(WorkbenchLanguage.fromId("en").locale == Locale.ENGLISH)
-    check(workbenchMessage(Locale.ENGLISH, "跟随 Android Studio") == "Follow Android Studio")
+    check(workbenchMessage(Locale.ENGLISH, "跟随 IDE 语言") == "Follow IDE language")
     check(workbenchMessage(Locale.ENGLISH, "跟随系统设置") == "Follow system settings")
     check(workbenchMessage(Locale.ENGLISH, "自定义") == "Custom")
     println("English and Chinese resource strings, formatting, and fallback passed")
@@ -732,6 +791,81 @@ private fun checkImageThumbnails(staging: Path) {
     println("Draft image thumbnails, aspect ratio, original attachment data and fallback passed")
 }
 
+private fun checkNextMessage() = SwingUtilities.invokeAndWait {
+    val settings = TestSettings()
+    check(PredictionMode.read(settings) == PredictionMode.LOCAL)
+    settings.setValue(PredictionMode.KEY, "MODEL")
+    check(PredictionMode.read(settings) == PredictionMode.MODEL)
+    settings.setValue(PredictionMode.KEY, "unknown")
+    check(PredictionMode.read(settings) == PredictionMode.LOCAL)
+
+    val draft = Submission("查一下原因", composeInput("查一下原因", emptyList()), TurnOptions(ChatMode.AGENT, AccessMode.WORKSPACE))
+    val messages = listOf(
+        ChatEntry("old", "answer", "Codex", "older answer"),
+        ChatEntry("local:${draft.id}", "user", "You", "ignored attachment excerpt"),
+        ChatEntry("first", "answer", "Codex", "working..."),
+        ChatEntry("followup", "user", "You", "看一下这个问题"),
+        ChatEntry("command", "command", "Tool", "not for prediction"),
+        ChatEntry("answer", "answer", "Codex", "问题在 Example.kt 的参数传递。"),
+    )
+    check(completedExchange(draft, messages.dropLast(1), false) == null)
+    val exchange = checkNotNull(completedExchange(draft, messages, false))
+    check(exchange.prompt == "看一下这个问题" && exchange.answer == messages.last().text)
+    check(exchange.localSuggestion()?.contains("Example.kt") == true)
+    check(exchange.copy(prompt = "Explain this", answer = "Build failed").localSuggestion()?.startsWith("Find") == true)
+    check(exchange.copy(mode = ChatMode.PLAN).localSuggestion()?.contains("计划") == true)
+    check(exchange.copy(answer = "还没验证", changed = true).localSuggestion()?.contains("验证") == true)
+    check(exchange.copy(answer = "OK").localSuggestion() == null)
+    check(exchange.copy(answer = "0.6.0 安装包已打包，暂未安装").localSuggestion()?.contains("安装 0.6.0") == true)
+
+    val scope = CoroutineScope(Dispatchers.Unconfined)
+    val input = MessageComposer().apply {
+        placeholder = "placeholder"
+        setSize(340, 96)
+    }
+    val tab = KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0)
+    val original = input.inputMap.get(tab)
+    val button = input.components.filterIsInstance<JButton>().single { it.name == "acceptNextMessage" }
+    var calls = 0
+    input.offerSuggestion(scope, PredictionMode.OFF, exchange) { calls++; "skip" }
+    check(!button.isVisible && input.document.length == 0)
+    input.offerSuggestion(scope, PredictionMode.LOCAL, exchange) { calls++; "skip" }
+    input.doLayout()
+    check(button.isVisible && button.x > 0 && button.x + button.width <= input.width)
+    for (width in listOf(240, 640)) {
+        input.setSize(width, 135)
+        refreshWorkbenchFonts(input, java.awt.Font("Dialog", java.awt.Font.PLAIN, if (width == 240) 24 else 14))
+        input.doLayout()
+        val hint = input.components.filterIsInstance<JTextArea>().single()
+        check(hint.x + hint.width < button.x && button.x + button.width <= width && !hint.contains(1, 1))
+    }
+    check(input.text.isEmpty() && input.selectedText == null && input.inputMap.get(tab) == "acceptNextMessage")
+    input.actionMap.get(input.inputMap.get(tab)).actionPerformed(ActionEvent(input, 0, "Tab"))
+    check(input.text == exchange.localSuggestion() && input.caretPosition == input.text.length)
+    check(!button.isVisible && input.inputMap.get(tab) == original)
+    input.offerSuggestion(scope, PredictionMode.MODEL, exchange) { calls++; "skip" }
+    check(calls == 0 && input.text == exchange.localSuggestion())
+    input.text = ""
+    input.offerSuggestion(scope, PredictionMode.MODEL, exchange) { calls++; null }
+    check(input.text.isEmpty() && button.isVisible)
+    input.dismissSuggestion()
+    check(input.inputMap.get(tab) == original && input.emptyText.text == "placeholder")
+    input.offerSuggestion(scope, PredictionMode.MODEL, exchange) { calls++; "再查一下调用顺序" }
+    button.doClick(0)
+    check(input.text == "再查一下调用顺序" && !button.isVisible)
+    input.text = ""
+    val late = CompletableDeferred<String>()
+    input.offerSuggestion(scope, PredictionMode.MODEL, exchange) { calls++; late.await() }
+    input.append("正在中文输入")
+    input.text = ""
+    late.complete("late suggestion")
+    check(!button.isVisible && input.text.isEmpty() && calls == 3)
+    input.offerSuggestion(scope, PredictionMode.LOCAL, exchange) { error("Unexpected model request") }
+    input.append("@current")
+    check(!button.isVisible && input.text == "@current" && input.inputMap.get(tab) == original)
+    println("Local next messages, language, Tab, click, dismissal, draft isolation and stale model results passed")
+}
+
 private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000) {
     val server = source.resolve("src/test/resources/fake-codex.mjs")
     CodexClient.connect(listOf("node", server.toString()), cwd).use { client ->
@@ -765,6 +899,19 @@ private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000)
         check(client.events.receive().method == "serverRequest/resolved")
         client.request("turn/interrupt", json("threadId" to thread, "turnId" to turn))
         check(client.events.receive().params.obj("turn").str("status") == "interrupted")
+        val exchange = CompletedExchange("查一下原因", "问题在 Example.kt", ChatMode.AGENT, false)
+        val prediction = NextMessageRequest()
+        val result = async { prediction.predict(client, cwd.toString(), "fixture-model", exchange) }
+        repeat(2) {
+            val response = client.events.receive()
+            check(response.method == "turn/completed")
+            prediction.receive(response.params)
+        }
+        check(result.await() == "再看一下调用链")
+        check(client.events.receive().method == "fixture/predictionReleased")
+        val sensitive = exchange.copy(answer = "api_key = \"12345678901234567890\"")
+        check(NextMessageRequest().predict(client, cwd.toString(), "fixture-model", sensitive) == null)
+        println("Isolated read-only prediction, unrelated completion, cleanup and credential checks passed")
         checkWorkbenchIdle(this, client)
     }
     println("Ordered stdio events, same-turn steering, invalid turn, scoped approval and interrupt passed")
