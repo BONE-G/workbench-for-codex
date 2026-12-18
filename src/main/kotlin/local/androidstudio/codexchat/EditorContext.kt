@@ -44,30 +44,96 @@ internal const val COMMIT_MODEL_KEY = "local.codexChat.commitModel"
 internal const val COMMIT_EFFORT_KEY = "local.codexChat.commitEffort"
 internal const val DEFAULT_COMMIT_EFFORT = "low"
 internal var commitModelIds = emptyList<String>()
-private val binaryName: String get() = if (SystemInfo.isWindows) "codex.exe" else "codex"
+internal const val MISSING_CODEX = "找不到 Codex CLI。请配置可执行文件，或安装后重试。"
+internal const val INVALID_CODEX_PATH = "已设置的 Codex 路径不可执行。请重新选择，或清空后自动查找。"
 
-internal fun findCodex(): Path? {
+internal class CodexUnavailable(val messageKey: String) : IllegalStateException(ui(messageKey))
+internal data class CodexLocation(val path: Path?, val problem: String? = null) {
+    fun requirePath(): Path = path ?: throw CodexUnavailable(problem ?: MISSING_CODEX)
+}
+
+internal fun codexLocation(): CodexLocation {
     val configured = PropertiesComponent.getInstance().getValue(EXECUTABLE_KEY).orEmpty()
-    if (configured.isNotBlank()) return runCatching { Path.of(configured) }.getOrNull()?.takeIf(Files::isRegularFile)
-    val candidates = System.getenv("PATH").orEmpty().split(File.pathSeparatorChar)
-        .mapNotNull { entry -> runCatching { Path.of(entry.trim('"')).resolve(binaryName) }.getOrNull() }
-    candidates.firstOrNull(Files::isRegularFile)?.let { return it.toAbsolutePath().normalize() }
-    if (!SystemInfo.isWindows) return null
-
-    // Android Studio 已安装 ACP 代理时，可以直接启动随代理安装的原生 Codex。
+    val arm = System.getProperty("os.arch").lowercase() in setOf("arm64", "aarch64")
+    val platform = if (arm) "arm64" else "x64"
+    val arch = if (arm) "aarch64" else "x86_64"
+    val agent = when {
+        SystemInfo.isWindows -> "codex-win32-$platform/vendor/$arch-pc-windows-msvc/bin/codex.exe"
+        SystemInfo.isMac -> "codex-darwin-$platform/vendor/$arch-apple-darwin/bin/codex"
+        else -> null
+    }
     val versions = Path.of(PathManager.getSystemPath(), "acp-agents", "codex-acp")
-    val platform = if (System.getProperty("os.arch").equals("aarch64", true)) "arm64" else "x64"
-    val architecture = if (platform == "arm64") "aarch64" else "x86_64"
-    if (!Files.isDirectory(versions)) return null
+    return locateCodex(configured, System.getenv("PATH").orEmpty(), System.getProperty("user.home"),
+        SystemInfo.isWindows, SystemInfo.isMac, agent?.let { versionedAgentPaths(versions, it) }.orEmpty(),
+        windowsFallbacks = if (SystemInfo.isWindows) windowsCodexPaths(System.getenv("PATH").orEmpty(), arm,
+            System.getenv("APPDATA"), System.getenv("LOCALAPPDATA"), System.getenv("NPM_CONFIG_PREFIX")) else emptyList())
+}
+
+internal fun findCodex(): Path? = codexLocation().path
+
+internal fun codexExecutable(path: Path, windows: Boolean): Boolean =
+    path.isAbsolute && Files.isRegularFile(path) &&
+        if (windows) path.fileName.toString().endsWith(".exe", true) else Files.isExecutable(path)
+
+internal fun macCodexBinDirs(home: String?): List<Path> = buildList {
+    add(Path.of("/opt/homebrew/bin"))
+    add(Path.of("/usr/local/bin"))
+    val user = home?.let { runCatching { Path.of(it) }.getOrNull() }?.takeIf { it.isAbsolute }
+    user?.let {
+        add(it.resolve(".local/bin"))
+        add(it.resolve(".npm-global/bin"))
+        add(it.resolve(".volta/bin"))
+    }
+}
+
+private fun absoluteCodexDir(value: String?): Path? = value?.let {
+    runCatching { Path.of(it.trim().trim('"')) }.getOrNull()
+}?.takeIf { it.isAbsolute }
+
+internal fun windowsCodexPaths(path: String, arm: Boolean, appData: String?, localAppData: String?,
+    npmPrefix: String?): List<Path> = buildList {
+    val platform = if (arm) "arm64" else "x64"
+    val triple = if (arm) "aarch64-pc-windows-msvc" else "x86_64-pc-windows-msvc"
+    val vendorBin = "vendor/$triple/bin/codex.exe"
+    val platformModule = "@openai/codex-win32-$platform/$vendorBin"
+    val npmDir = absoluteCodexDir(appData)?.resolve("npm")
+    // npm exposes codex.cmd to terminals. Run the genuine package's native .exe instead of invoking cmd.exe.
+    val prefixes = (path.split(';').mapNotNull(::absoluteCodexDir) + listOfNotNull(absoluteCodexDir(npmPrefix), npmDir)).distinct()
+    for (prefix in prefixes) {
+        add(prefix.resolve("codex.exe"))
+        val modules = prefix.resolve("node_modules")
+        add(modules.resolve("@openai/codex/node_modules/$platformModule"))
+        add(modules.resolve(platformModule))
+        add(modules.resolve("@openai/codex/$vendorBin"))
+    }
+    absoluteCodexDir(localAppData)?.let { add(it.resolve("Microsoft/WinGet/Links/codex.exe")) }
+}
+
+internal fun locateCodex(configured: String, path: String, home: String?, windows: Boolean, mac: Boolean,
+    agentPaths: List<Path> = emptyList(), macDirs: List<Path> = if (mac) macCodexBinDirs(home) else emptyList(),
+    windowsFallbacks: List<Path> = emptyList()): CodexLocation {
+    val explicit = configured.trim()
+    if (explicit.isNotEmpty()) {
+        val file = runCatching { Path.of(explicit) }.getOrNull()?.takeIf { codexExecutable(it, windows) }
+        return CodexLocation(file?.normalize(), if (file == null) INVALID_CODEX_PATH else null)
+    }
+    val binary = if (windows) "codex.exe" else "codex"
+    // Ignore empty and relative PATH entries: a project folder must not silently supply a binary.
+    val pathDirs = path.split(if (windows) ';' else File.pathSeparatorChar).mapNotNull(::absoluteCodexDir)
+    val file = ((pathDirs + macDirs).map { it.resolve(binary) } + windowsFallbacks + agentPaths).distinct()
+        .firstOrNull { codexExecutable(it, windows) }
+    return CodexLocation(file?.normalize(), if (file == null) MISSING_CODEX else null)
+}
+
+private fun versionedAgentPaths(versions: Path, vendorPath: String): List<Path> {
+    if (!Files.isDirectory(versions)) return emptyList()
     return runCatching {
         Files.list(versions).use { children ->
             children.filter(Files::isDirectory).sorted(compareByDescending<Path> {
                 runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0)
-            }).map {
-                it.resolve("node_modules/@openai/codex-win32-$platform/vendor/$architecture-pc-windows-msvc/bin/codex.exe")
-            }.filter(Files::isRegularFile).findFirst().orElse(null)
+            }).map { it.resolve("node_modules/@openai/$vendorPath") }.toList()
         }
-    }.getOrNull()
+    }.getOrDefault(emptyList())
 }
 
 internal class CommitGenerationSettings : JPanel(BorderLayout(0, JBUI.scale(4))) {
@@ -204,7 +270,9 @@ class CodexSettingsPage : SearchableConfigurable {
         refreshLabels = {
             browse.text = ui("浏览…")
             intro.text = ui("Codex 可执行文件")
-            executableHelp.text = ui("留空时从 PATH 或当前 IDE 已安装的 Codex 代理查找。")
+            executableHelp.text = if (SystemInfo.isWindows)
+                ui("留空时自动查找 Codex；手动配置请选择 codex.exe，不要选 codex.cmd。")
+            else ui("留空时从 PATH、macOS 常用安装位置或 IDE 的 Codex 代理查找。")
             languageLabel.text = ui("语言")
             fontOptions.refreshLabels()
             languageHelp.text = ui("点击应用后，工作台立即切换语言。")
@@ -246,7 +314,7 @@ class CodexSettingsPage : SearchableConfigurable {
         val value = field?.text?.trim().orEmpty()
         if (value.isNotBlank() && runCatching {
                 val path = Path.of(value)
-                path.isAbsolute && Files.isRegularFile(path) && (!SystemInfo.isWindows || path.fileName.toString().endsWith(".exe", true))
+                codexExecutable(path, SystemInfo.isWindows)
             }.getOrDefault(false).not()) {
             throw ConfigurationException(ui("请选择本机 Codex 可执行文件的绝对路径。"))
         }

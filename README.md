@@ -13,14 +13,14 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 ## 安装
 
 1. 在 IDE 中打开 **Settings → Plugins**。
-2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.6.3.zip**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.6.5.zip**。
 3. 重启 IDE，打开右侧 **Codex 工作台**。
 
 工作台按项目记住窗口的打开状态。关闭项目或退出 IDE 时，保持工作台打开，下次进入该项目就会自动显示并按原有授权恢复最近的对话。手动收起工作台后，下次保持收起。窗口的位置、大小和停靠方式仍由 Studio 管理。
 
 空白工作台按需启动 Codex。收起窗口并空闲 2 分钟后，工作台会关闭该项目的聊天进程，保留输入框草稿和附件。任务运行、等待审批或消息排队时不会回收。重新展开会自动连接原对话。已启用的行内补全独立运行，连续 2 分钟未使用也会释放进程。
 
-插件从 PATH 或当前 IDE 已下载的 ACP 代理中查找 Codex。也可以在 **Settings → Tools → Codex 工作台** 指定 Codex 可执行文件。已有 Codex 登录由 CLI 读取。需要登录时，在聊天的 **⋯** 菜单选择 **使用 ChatGPT 登录**，在浏览器中完成登录。
+插件从 PATH、macOS 的 Homebrew 等常用目录或当前 IDE 已下载的 ACP 代理中查找 Codex。Windows 也会识别 npm 安装的原生 codex.exe 和 WinGet 链接。首次打开可先选择模型和推理强度，不会发送消息；未安装 CLI 时可从配置入口打开安装指南。也可以在 **Settings → Tools → Codex 工作台** 指定 Codex 可执行文件。已有 Codex 登录由 CLI 读取。需要登录时，在聊天的 **⋯** 菜单选择 **使用 ChatGPT 登录**，在浏览器中完成登录。
 
 使用前请阅读[隐私说明](PRIVACY.md)。插件免费，模型服务可能按提供方的规则收费。
 

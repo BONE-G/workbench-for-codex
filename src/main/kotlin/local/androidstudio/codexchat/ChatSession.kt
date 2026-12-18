@@ -260,6 +260,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
     val canStop: Boolean get() = running && !stopping
     val queuePaused: Boolean get() = holdQueue
     val connected: Boolean get() = client?.alive == true
+    val needsLogin: Boolean get() = account.value == "Codex 尚未登录"
     val lastThreadId: String? get() = properties.getValue(RECENT_THREAD)
 
     fun windowVisibilityChanged(visible: Boolean) {
@@ -298,11 +299,10 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         if (composerError == null && historyIssue == null) setStatus(localizedText("使用时自动连接 Codex"))
     }
 
-    suspend fun ensureModels() {
-        if (modelCatalog.isNotEmpty()) return
+    suspend fun ensureModels(refresh: Boolean = false) {
         val active = client?.takeIf { it.alive }
-        if (active == null) connect()
-        else if (modelRequest?.isActive != true) requestModels(active)
+        val rpc = if (active == null || refresh) connect() else active
+        if (active === rpc && (refresh || modelCatalog.isEmpty()) && modelRequest?.isActive != true) requestModels(rpc)
         modelRequest?.join()
     }
 
@@ -886,9 +886,11 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         check(canConnectCodex(project)) { ui("使用 Codex 前请确认数据发送权限") }
         val existing = client?.takeIf { it.alive }
         val projectPath = cwd ?: error(ui("请打开本地项目"))
-        val path = withContext(Dispatchers.IO) { findCodex() } ?: error(ui("找不到 Codex 可执行文件，请打开插件设置选择"))
+        val path = withContext(Dispatchers.IO) { codexLocation().requirePath() }
         if (existing != null && (running || clientPath == path)) return@withLock existing
         existing?.close()
+        modelRequest?.cancel()
+        modelCatalog = emptyList()
         val rpc = CodexClient.open(path, projectPath)
         client = rpc
         clientPath = path
@@ -1021,6 +1023,8 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         }
         if (message.method in setOf("account/updated", "account/login/completed")) {
             if (message.method == "account/login/completed") signingIn = false
+            modelRequest?.cancel()
+            requestModels(rpc)
             scope.launch(Dispatchers.EDT) {
                 val state = accountText(rpc)
                 if (client === rpc) {

@@ -136,6 +136,7 @@ class CodexToolWindow : ToolWindowFactory, DumbAware {
         panel.root.addHierarchyListener { event ->
             if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && session.view === panel) {
                 session.windowVisibilityChanged(panel.root.isShowing)
+                if (panel.root.isShowing) panel.checkFirstRun()
             }
         }
         val content = ContentFactory.getInstance().createContent(panel.root, "", false)
@@ -163,6 +164,27 @@ internal class WorkbenchWindowState(private var saved: Boolean?, private val sav
         if (!ready || closing || visible == saved) return
         saved = visible
         save(visible)
+    }
+}
+
+// EDT-only. A welcome-screen click during preload should open the picker once the catalog arrives.
+internal class ModelMenuLoad {
+    var active = false
+        private set
+    private var pending: (() -> Unit)? = null
+
+    fun begin(onReady: (() -> Unit)? = null): Boolean {
+        if (onReady != null) pending = onReady
+        if (active) return false
+        active = true
+        return true
+    }
+
+    fun finish(ready: Boolean): (() -> Unit)? {
+        val next = pending.takeIf { ready }
+        pending = null
+        active = false
+        return next
     }
 }
 
@@ -282,7 +304,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private var queueSignature = ""
     private var currentPlan = ""
     private var modelsVersion: List<JsonObject> = emptyList()
-    private var loadingModels = false
+    private val modelLoad = ModelMenuLoad()
+    private var codexProblem: String? = null
+    private var firstRunCheck: Job? = null
+    private var checkingBeforeSend = false
     private val renderTimer = Timer(65) { render() }.apply { isRepeats = false }
     private val waitTimer = Timer(1_000) { renderStatus() }
     private val pages = CardLayout()
@@ -297,12 +322,25 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         session.resume(id, name)
     }
     val preferredFocus: JComponent get() = if (historyPage.isVisible) historyPage.search else composer
+    private val openSetup = localizedButton("配置 Codex CLI", AllIcons.General.Settings).apply {
+        addActionListener { openCodexSettings() }
+    }
+    private val loginFirst = localizedButton("使用 ChatGPT 登录…").apply {
+        isVisible = false
+        addActionListener { signIn() }
+    }
+    private val chooseFirstModel = localizedButton("选择模型和推理强度", AllIcons.General.ArrowDown).apply {
+        addActionListener { withModels { showModelMenu(this) } }
+    }
     private val emptyTaskActions = object : JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(6), JBUI.scale(3))) {
         override fun getMaximumSize() = Dimension(Int.MAX_VALUE, preferredSize.height)
     }.apply {
         isOpaque = false
         alignmentX = Component.LEFT_ALIGNMENT
         border = JBUI.Borders.empty(8, 1)
+        add(chooseFirstModel)
+        add(openSetup)
+        add(loginFirst)
         add(localizedButton("修改当前文件", AllIcons.Actions.Execute).apply {
             addActionListener {
                 val file = currentAttachment(project)
@@ -784,7 +822,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             }
             showAbove(menu, accessButton)
         }
-        modelButton.addActionListener { withModels(::showModelMenu) }
+        modelButton.addActionListener { withModels { showModelMenu(modelButton) } }
         fastButton.addActionListener {
             val enable = fastButton.isSelected
             withModels {
@@ -797,7 +835,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         updateOptionLabels()
     }
 
-    private fun showModelMenu() {
+    private fun showModelMenu(anchor: JButton) {
         val menu = JPopupMenu()
         val modelOption = currentModel()
         menu.add(JMenuItem(ui("模型")).apply { isEnabled = false })
@@ -815,39 +853,77 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             turnOptions = turnOptions.copy(effort = it)
             updateOptionLabels()
         }
-        showAbove(menu, modelButton)
+        menu.addSeparator()
+        menu.add(JMenuItem(ui("刷新模型列表")).apply {
+            addActionListener { withModels(refresh = true) { showModelMenu(anchor) } }
+        })
+        if (!anchor.isShowing) return
+        if (anchor === modelButton) showAbove(menu, anchor) else menu.show(anchor, 0, anchor.height)
     }
 
-    private fun withModels(ready: () -> Unit) {
-        if (loadingModels) return
-        if (session.modelCatalog.isNotEmpty()) {
+    internal fun checkFirstRun(refresh: Boolean = false) {
+        firstRunCheck?.cancel()
+        if (session.busy) return
+        firstRunCheck = scope.launch {
+            val location = withContext(Dispatchers.IO) { codexLocation() }
+            setCodexProblem(location.problem)
+            if (location.path != null && canConnectCodex(project) &&
+                (refresh || !session.hasThread && session.modelCatalog.isEmpty())) {
+                withModels(refresh = refresh, promptForConsent = false)
+            }
+        }
+    }
+
+    private fun setCodexProblem(key: String?) {
+        codexProblem = key
+        renderStatus()
+    }
+
+    private fun openCodexSettings() {
+        ShowSettingsUtil.getInstance().showSettingsDialog(project, CodexSettingsPage::class.java)
+        checkFirstRun(refresh = true)
+    }
+
+    private fun withModels(refresh: Boolean = false, promptForConsent: Boolean = true, ready: (() -> Unit)? = null) {
+        if (!modelLoad.active && !refresh && session.modelCatalog.isNotEmpty() && codexProblem == null) {
             if (modelsVersion != session.modelCatalog) render()
-            ready()
+            ready?.invoke()
             return
         }
-        if (!confirmCodexData(project)) {
-            updateOptionLabels()
-            return
-        }
-        loadingModels = true
-        modelButton.isEnabled = false
+        if (!modelLoad.begin(ready)) return
         fastButton.isEnabled = false
-        status.text = ui("正在读取模型列表…")
+        renderStatus()
         scope.launch {
+            var modelsAvailable = false
             try {
-                session.ensureModels()
-                if (session.modelCatalog.isEmpty()) status.text = ui("无法读取模型列表，请重试。")
+                val location = withContext(Dispatchers.IO) { codexLocation() }
+                setCodexProblem(location.problem)
+                if (location.path == null) {
+                    if (promptForConsent && root.isShowing) {
+                        val next = Messages.showDialog(project, ui(location.problem ?: MISSING_CODEX),
+                            ui("配置 Codex CLI"), arrayOf(ui("打开设置"), ui("安装 CLI 指南"), ui("取消")),
+                            0, Messages.getWarningIcon())
+                        if (next == 0) openCodexSettings()
+                        if (next == 1) BrowserUtil.browse("https://developers.openai.com/codex/cli")
+                    }
+                    return@launch
+                }
+                if (promptForConsent && !confirmCodexData(project)) return@launch
+                if (!canConnectCodex(project) || !promptForConsent && !root.isShowing) return@launch
+                session.ensureModels(refresh)
+                modelsAvailable = session.modelCatalog.isNotEmpty()
+                if (!modelsAvailable) status.text = ui("无法读取模型列表，请重试。")
             } catch (error: Exception) {
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
-                status.text = errorText(error)
+                if (error is CodexUnavailable) setCodexProblem(error.messageKey) else status.text = errorText(error)
             } finally {
-                loadingModels = false
-                modelButton.isEnabled = true
+                val next = modelLoad.finish(modelsAvailable && root.isShowing)
                 updateOptionLabels()
-            }
-            if (session.modelCatalog.isNotEmpty() && root.isShowing) {
-                render()
-                ready()
+                if (status.text == ui("正在读取模型列表…")) renderStatus()
+                if (modelsAvailable && root.isShowing) {
+                    render()
+                    next?.invoke()
+                }
             }
         }
     }
@@ -898,7 +974,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         modelButton.toolTipText = ui("模型 {0} · 推理强度 {1}", model.label, effort)
         val inheritedTier = if (model.id == session.modelDefault || session.modelDefault.isBlank())
             session.tierDefault.ifBlank { model.definition.str("defaultServiceTier") } else model.definition.str("defaultServiceTier")
-        fastButton.isEnabled = !loadingModels && (availableFast != null || modelsVersion.isEmpty())
+        fastButton.isEnabled = !modelLoad.active && (availableFast != null || modelsVersion.isEmpty())
         fastButton.isSelected = if (modelsVersion.isEmpty()) turnOptions.serviceTier in setOf("fast", "priority")
             else availableFast != null && turnOptions.serviceTier.ifBlank { inheritedTier } == availableFast
         fastButton.toolTipText = if (fastButton.isEnabled) ui("为下一轮启用 Fast 模式，可能增加额度消耗")
@@ -916,7 +992,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             session.effortDefault.ifBlank { model.definition.str("defaultReasoningEffort") }
         else model.definition.str("defaultReasoningEffort")
 
-    private fun submit(steer: Boolean) {
+    private fun submit(steer: Boolean, executableChecked: Boolean = false) {
         // 快捷键也必须在改动草稿、移除附件之前检查当前对话能否写入。
         if (!session.canSendToThread || session.revertingPatch || pendingAttachmentImports > 0) return
         var prompt = composer.text.trim()
@@ -950,6 +1026,24 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                 isSensitiveCodexPath(it.path) || containsLikelyCredential(it.selection.orEmpty())
             }) {
             status.text = ui("检测到可能的凭据。请移除敏感内容后再发送，草稿已保留。")
+            return
+        }
+        if (!session.connected && !executableChecked) {
+            if (checkingBeforeSend) return
+            val originalText = composer.text
+            val originalAttachments = attachments.toMap()
+            checkingBeforeSend = true
+            scope.launch {
+                try {
+                    val location = withContext(Dispatchers.IO) { codexLocation() }
+                    setCodexProblem(location.problem)
+                    if (location.path != null && composer.text == originalText && attachments == originalAttachments) {
+                        submit(steer, executableChecked = true)
+                    }
+                } finally {
+                    checkingBeforeSend = false
+                }
+            }
             return
         }
         if (!confirmCodexData(project)) return
@@ -1052,6 +1146,15 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         }
     }
 
+    private fun signIn() {
+        scope.launch {
+            val location = withContext(Dispatchers.IO) { codexLocation() }
+            setCodexProblem(location.problem)
+            if (location.path == null) return@launch
+            if (confirmCodexData(project)) session.signIn { url -> if (safeWebUrl(url)) BrowserUtil.browse(url) }
+        }
+    }
+
     private fun chatMenu(anchor: JButton) = menu(anchor,
         ui("重命名任务…") to {
             Messages.showInputDialog(project, ui("输入任务名称"), ui("重命名任务"), null, session.title, null)?.let(session::rename)
@@ -1064,9 +1167,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         ui("技能…") to { showContextPicker(skills = true) },
         ui("MCP 连接…") to { showMcp() },
         ui("项目数据授权…") to session::manageDataConsent,
-        ui("使用 ChatGPT 登录…") to {
-            if (confirmCodexData(project)) session.signIn { url -> if (safeWebUrl(url)) BrowserUtil.browse(url) }
-        },
+        ui("使用 ChatGPT 登录…") to ::signIn,
         ui("清理旧的本地截图…") to {
             if (Messages.showYesNoDialog(project,
                     ui("删除本次 IDE 启动前由工作台保存的剪贴板截图？涉及这些截图的历史预览可能失效。"),
@@ -1083,8 +1184,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             }
         },
         ui("设置…") to {
-            ShowSettingsUtil.getInstance().showSettingsDialog(project, CodexSettingsPage::class.java)
-            session.initialize()
+            openCodexSettings()
+            if (session.hasThread) session.initialize()
         },
     )
 
@@ -1098,6 +1199,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         }
         notice.update(session.historyIssue, session.composerError, session.historyLoading)
         emptyTaskActions.isVisible = !session.hasThread && session.canSendToThread && !session.running
+        loginFirst.isVisible = session.needsLogin && codexProblem == null
         account.text = session.accounts
         renderStatus()
         if (session.running && !waitTimer.isRunning) waitTimer.start()
@@ -1116,6 +1218,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         val summary = when {
             session.firstApproval != null -> ui("Codex 正在等待你的确认")
             pendingAttachmentImports > 0 -> ui("正在添加附件…")
+            !session.connected && codexProblem != null -> ui(checkNotNull(codexProblem))
+            modelLoad.active -> ui("正在读取模型列表…")
             else -> session.status
         }
         val elapsed = session.elapsedSeconds

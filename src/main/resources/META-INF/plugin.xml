@@ -1,7 +1,7 @@
 <idea-plugin require-restart="true" url="https://github.com/BONE-G/workbench-for-codex">
   <id>local.androidstudio.codexchat</id>
   <name>Workbench for Codex</name>
-  <version>0.6.3</version>
+  <version>0.6.5</version>
   <vendor>BONE-G</vendor>
   <resource-bundle>messages.CodexWorkbenchBundle</resource-bundle>
   <idea-version since-build="242" until-build="263.*"/>
@@ -21,6 +21,8 @@
   ]]></description>
   <change-notes><![CDATA[
     <ul>
+      <li>Detect Windows npm and WinGet Codex installations and keep the first model-picker click while the catalog loads.</li>
+      <li>Detect common macOS Codex CLI installations and select a model and reasoning effort before sending a message.</li>
       <li>Use the IDE component listener for font updates instead of an internal IntelliJ API.</li>
       <li>Open project-relative links in replies, including tables and local images. Reveal ZIP files in the system file manager.</li>
       <li>Open draft attachments and preview binary files from the changed files list.</li>

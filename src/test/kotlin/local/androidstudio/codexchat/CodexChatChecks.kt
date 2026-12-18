@@ -68,6 +68,7 @@ private fun runChecks(args: Array<String>) = runBlocking {
     val source = Path.of(args[1])
     val sandbox = staging.resolve("test-project")
     Files.createDirectory(sandbox)
+    checkCodexDiscovery(staging)
     checkTurnSettings(sandbox)
     checkTurnPreferences(sandbox)
     checkWindowRestore()
@@ -91,6 +92,50 @@ private fun runChecks(args: Array<String>) = runBlocking {
     checkFileRestore(sandbox.resolve("file-restore"))
     args.getOrNull(2)?.takeIf { it.isNotBlank() }?.let { checkRealCodex(Path.of(it), sandbox) }
     Unit
+}
+
+private fun checkCodexDiscovery(staging: Path) {
+    val guiPath = Files.createDirectory(staging.resolve("gui-path"))
+    val windows = Files.writeString(guiPath.resolve("codex.exe"), "fixture")
+    check(locateCodex("", guiPath.toString(), null, windows = true, mac = false).path == windows)
+    val appData = Files.createDirectory(staging.resolve("App Data"))
+    val npm = Files.createDirectory(appData.resolve("npm"))
+    Files.writeString(npm.resolve("codex.cmd"), "never execute this shim")
+    val module = Files.createDirectories(npm.resolve("node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin"))
+    val npmExe = Files.writeString(module.resolve("codex.exe"), "npm native fixture")
+    val localData = Files.createDirectory(staging.resolve("Local App Data"))
+    val links = Files.createDirectories(localData.resolve("Microsoft/WinGet/Links"))
+    val winGet = Files.writeString(links.resolve("codex.exe"), "WinGet fixture")
+    fun detectWindows(path: String, arm: Boolean = false) = locateCodex("", path, null, windows = true, mac = false,
+        windowsFallbacks = windowsCodexPaths(path, arm, appData.toString(), localData.toString(), null))
+    check(detectWindows("").path == npmExe)
+    check(detectWindows("relative;\"${guiPath}\"").path == windows)
+    check(detectWindows("", arm = true).path == winGet)
+    check(locateCodex(npm.resolve("codex.cmd").toString(), "", null, windows = true, mac = false).problem == INVALID_CODEX_PATH)
+    val armModule = Files.createDirectories(npm.resolve("node_modules/@openai/codex/node_modules/@openai/codex-win32-arm64/vendor/aarch64-pc-windows-msvc/bin"))
+    val armExe = Files.writeString(armModule.resolve("codex.exe"), "arm64 nested npm native fixture")
+    check(detectWindows("", arm = true).path == armExe)
+    println("Windows Codex discovery: GUI PATH, npm native x64/ARM64, WinGet and invalid shim tests passed")
+    if (com.intellij.openapi.util.SystemInfo.isWindows) return
+    val brew = Files.createDirectory(staging.resolve("brew"))
+    val binary = Files.writeString(brew.resolve("codex"), "fixture")
+    check(binary.toFile().setExecutable(true))
+    val first = Files.writeString(guiPath.resolve("codex"), "fixture")
+    check(first.toFile().setExecutable(true))
+    fun detect(explicit: String = "", path: String = "", agent: List<Path> = emptyList()) =
+        locateCodex(explicit, path, null, windows = false, mac = true, agentPaths = agent, macDirs = listOf(brew))
+    check(detect().path == binary)
+    check(detect(path = guiPath.toString()).path == first)
+    check(detect(path = "." + java.io.File.pathSeparator + "relative").path == binary)
+    check(detect(explicit = first.toString()).path == first)
+    check(detect(explicit = brew.toString()).problem == INVALID_CODEX_PATH)
+    check(detect(explicit = "nonexistent/codex").problem == INVALID_CODEX_PATH)
+    check(locateCodex("", "", null, windows = false, mac = false).problem == MISSING_CODEX)
+    check(locateCodex("", "", null, windows = false, mac = true, agentPaths = listOf(first), macDirs = emptyList()).path == first)
+    check(first.toFile().setExecutable(false))
+    check(detect(path = guiPath.toString()).path == binary)
+    check(detect(explicit = first.toString()).problem == INVALID_CODEX_PATH)
+    println("Codex discovery: macOS GUI PATH, precedence, missing/invalid settings and Windows executable passed")
 }
 
 private fun checkWindowRestore() {
@@ -936,6 +981,21 @@ private fun checkNextMessage() = SwingUtilities.invokeAndWait {
 private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000) {
     val server = source.resolve("src/test/resources/fake-codex.mjs")
     CodexClient.connect(listOf("node", server.toString()), cwd).use { client ->
+        val load = ModelMenuLoad()
+        var opened = 0
+        check(load.begin())
+        val response = async { client.request("model/list", json("limit" to 50)) }
+        check(!load.begin { opened++ })
+        check(load.active && opened == 0)
+        val preSendModels = response.await().arr("data").objects()
+        checkNotNull(load.finish(ready = true)).invoke()
+        check(opened == 1 && !load.active && load.finish(ready = true) == null)
+        check(load.begin { error("Picker reopened after closing") })
+        check(load.finish(ready = false) == null)
+        check(load.begin() && load.finish(ready = true) == null)
+        check(preSendModels.single().str("model") == "fixture-model")
+        check(preSendModels.single().arr("supportedReasoningEfforts").objects().map { it.str("reasoningEffort") } == listOf("low", "high"))
+        println("App-server exposes models and supported reasoning before starting a conversation or turn")
         val preview = client.loadThreadHistory("shared")
         check(preview.readOnly && preview.response.obj("thread").str("name") == "Shared history")
         val turns = preview.response.obj("thread").arr("turns").objects()

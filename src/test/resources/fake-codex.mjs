@@ -19,6 +19,10 @@ function reject(id, message) {
 input.on("line", (line) => {
   const {id, method, params, result} = JSON.parse(line);
   switch (method) {
+    case "model/list":
+      setTimeout(() => reply(id, {data: [{id: "fixture-model", model: "fixture-model", isDefault: true,
+        supportedReasoningEfforts: [{reasoningEffort: "low"}, {reasoningEffort: "high"}]}]}), 150);
+      break;
     case "initialize":
       reply(id, {userAgent: "test-codex"});
       break;

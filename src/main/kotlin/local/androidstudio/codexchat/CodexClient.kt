@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 private val gson = Gson()
-private const val CLIENT_VERSION = "0.6.3"
+private const val CLIENT_VERSION = "0.6.5"
 internal const val CODEX_IDLE_TIMEOUT_MS = 2 * 60 * 1000
 
 internal fun json(vararg values: Pair<String, Any?>): JsonObject = JsonObject().apply {
@@ -136,8 +136,18 @@ internal class CodexClient private constructor(private val process: Process) : A
     }
 
     companion object {
-        suspend fun open(executable: Path, cwd: Path): CodexClient =
-            connect(appServerCommand(executable), cwd)
+        suspend fun open(executable: Path, cwd: Path): CodexClient {
+            // A Finder-launched IDE may inherit a minimal PATH. npm's Codex launcher needs node.
+            // Keep the user's PATH precedence, ignoring relative entries and never running shell profiles.
+            val environment = if (SystemInfo.isMac) {
+                val inherited = System.getenv("PATH").orEmpty().split(java.io.File.pathSeparatorChar)
+                    .filter { runCatching { Path.of(it).isAbsolute }.getOrDefault(false) }
+                val dirs = inherited + listOfNotNull(executable.parent?.toString()) +
+                    macCodexBinDirs(System.getProperty("user.home")).map(Path::toString) + listOf("/usr/bin", "/bin")
+                mapOf("PATH" to dirs.distinct().joinToString(java.io.File.pathSeparator))
+            } else emptyMap()
+            return connect(appServerCommand(executable), cwd, environment)
+        }
 
         internal fun appServerCommand(executable: Path, windows: Boolean = SystemInfo.isWindows): List<String> =
             if (windows) listOf(executable.toString(), "-c", "features.prefer_mxc=true", "app-server")
