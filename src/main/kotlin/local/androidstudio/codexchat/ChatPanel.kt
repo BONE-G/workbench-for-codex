@@ -3,6 +3,7 @@ package local.androidstudio.codexchat
 import com.google.gson.JsonObject
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
+import com.intellij.ide.ui.UISettings
 import com.intellij.ide.ui.UISettingsListener
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.Disposable
@@ -285,7 +286,12 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private val renderTimer = Timer(65) { render() }.apply { isRepeats = false }
     private val waitTimer = Timer(1_000) { renderStatus() }
     private val pages = CardLayout()
-    val root = JPanel(pages).apply { background = chatBackground }
+    // UISettings notifies listeners in the Swing component tree without a message-bus subscription.
+    val root: JPanel = object : JPanel(pages), UISettingsListener {
+        override fun uiSettingsChanged(uiSettings: UISettings) {
+            if (scope.isActive) refreshFonts()
+        }
+    }.apply { background = chatBackground }
     private val historyPage = TaskHistoryPanel(project.name, ::showChat, ::showHistory) { id, name ->
         showChat()
         session.resume(id, name)
@@ -438,7 +444,6 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         connection.subscribe(WorkbenchLanguageListener.TOPIC, WorkbenchLanguageListener { refreshLanguage() })
         connection.subscribe(PredictionSettingsListener.TOPIC, PredictionSettingsListener { composer.dismissSuggestion() })
         connection.subscribe(WorkbenchFontListener.TOPIC, WorkbenchFontListener { refreshFonts() })
-        connection.subscribe(UISettingsListener.TOPIC, UISettingsListener { refreshFonts() })
         render()
     }
 
