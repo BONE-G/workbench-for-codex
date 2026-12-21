@@ -234,6 +234,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private var scrollPosted = false
     private val context = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(5), 0)).apply { background = chatSurface }
     private val attachmentScroll = ComposerAttachmentStrip(context).apply { isVisible = false }
+    private val controls: ComposerControls
     private val approvalArea = JPanel(BorderLayout())
     private val queueArea = JPanel(BorderLayout())
     private val planArea = JPanel(BorderLayout())
@@ -397,7 +398,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             add(actions)
             components.filterIsInstance<JComponent>().forEach { it.alignmentX = Component.LEFT_ALIGNMENT }
         }
-        val controls = ComposerControls(frame, actions, options).apply {
+        controls = ComposerControls(frame, actions, options).apply {
             val feedback = JPanel(BorderLayout()).apply {
                 isOpaque = false
                 border = JBUI.Borders.empty(5, 3, 2, 3)
@@ -446,9 +447,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             expandComposer.icon = if (expanding) AllIcons.General.CollapseComponent else AllIcons.General.ExpandComponent
             expandComposer.toolTipText = if (expanding) ui("收起输入框") else ui("展开输入框")
             expandComposer.accessibleContext.accessibleName = expandComposer.toolTipText
-            frame.invalidate()
-            controls.invalidate()
-            root.revalidate()
+            controls.refreshFrameLayout()
             composer.requestFocusInWindow()
         }
         attach.addActionListener { showContextPicker() }
@@ -646,8 +645,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             suggestionModel.clear()
             rows.forEach(suggestionModel::addElement)
             suggestions.selectedIndex = 0
-            suggestionArea.isVisible = true
-            root.revalidate()
+            if (!suggestionArea.isVisible) {
+                suggestionArea.isVisible = true
+                controls.refreshFrameLayout()
+            }
         }
     }
 
@@ -668,7 +669,10 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     }
 
     private fun hideSuggestions() {
-        suggestionArea.isVisible = false
+        if (suggestionArea.isVisible) {
+            suggestionArea.isVisible = false
+            controls.refreshFrameLayout()
+        }
         suggestionStart = -1
         suggestionEnd = -1
     }
@@ -744,6 +748,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                 else {
                     preview.icon = AllIcons.FileTypes.Image
                     preview.text = if (item.clipboardCopy) ui("剪贴板图片") else caption
+                    controls.refreshFrameLayout()
                 }
             }
             preview
@@ -798,6 +803,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         context.revalidate()
         context.repaint()
         updateSendButton()
+        controls.refreshFrameLayout()
     }
 
     private fun setupOptions() {
@@ -1629,6 +1635,13 @@ internal class ComposerControls(
         isOpaque = false
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         border = JBUI.Borders.empty(4, 10, 4, 10)
+    }
+
+    fun refreshFrameLayout() {
+        // 滚动面板只会重新布局内部内容，输入框和底栏的两层 BoxLayout 也需要重新测量高度。
+        frame.invalidate()
+        revalidate()
+        repaint()
     }
 
     override fun getPreferredSize(): Dimension {

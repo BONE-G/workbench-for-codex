@@ -604,6 +604,27 @@ private suspend fun checkWorkbenchLayout(scope: CoroutineScope) {
             controls.height
         }
         check(toolbarHeights[1] > toolbarHeights[0] && toolbarHeights[0] == toolbarHeights[2])
+
+        // 固定窗口宽度，不触发调整大小时的布局补偿。每次增删后，第一轮测量就要给附件留出完整高度。
+        val emptyHeight = controls.height - strip.height
+        for (count in listOf(0, 1, 8, 1, 0, 1)) {
+            images.removeAll()
+            repeat(count) { images.add(chatButton("GeneralSettingsFragment$it.kt")) }
+            strip.isVisible = count > 0
+            images.revalidate()
+            controls.refreshFrameLayout()
+            val expected = if (count == 0) 0 else strip.preferredSize.height
+            check(controls.preferredSize.height == emptyHeight + expected)
+            container.doLayout()
+            controls.doLayout()
+            frame.doLayout()
+            strip.doLayout()
+            if (count > 0) {
+                check(strip.height == expected && strip.viewport.height >= images.getComponent(0).preferredSize.height)
+                check(strip.horizontalScrollBar.isVisible == (count == 8))
+            }
+        }
+        println("Fixed-width composer first attachment, overflow, removal and re-add passed")
         refreshWorkbenchFonts(root, system.resolve())
         check(pane.font == workbenchFont() && document.getText(0, document.length) == original)
 
