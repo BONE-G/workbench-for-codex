@@ -24,6 +24,13 @@ import com.intellij.openapi.util.IconLoader
 import com.intellij.openapi.vcs.FileStatusListener
 import com.intellij.openapi.vcs.FileStatusManager
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent
+import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent
+import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
+import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
@@ -478,6 +485,25 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             }
         }, this)
         val connection = ApplicationManager.getApplication().messageBus.connect(this)
+        connection.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
+            override fun after(events: List<VFileEvent>) {
+                val paths = HashSet<String>()
+                for (event in events) when (event) {
+                    is VFileDeleteEvent, is VFileCreateEvent -> paths.add(event.path)
+                    is VFileMoveEvent -> {
+                        paths.add(event.oldPath)
+                        paths.add(event.newPath)
+                    }
+                    is VFilePropertyChangeEvent -> if (event.isRename) {
+                        paths.add(event.oldPath)
+                        paths.add(event.newPath)
+                    }
+                }
+                if (paths.isNotEmpty()) scope.launch {
+                    for (card in cardViews.values) if (card is ChangedFilesCard) card.refreshAffectedFiles(paths)
+                }
+            }
+        })
         connection.subscribe(WorkbenchLanguageListener.TOPIC, WorkbenchLanguageListener { refreshLanguage() })
         connection.subscribe(PredictionSettingsListener.TOPIC, PredictionSettingsListener { composer.dismissSuggestion() })
         connection.subscribe(WorkbenchFontListener.TOPIC, WorkbenchFontListener { refreshFonts() })

@@ -14,8 +14,13 @@ import com.intellij.util.ui.JBUI
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.awt.BorderLayout
 import java.awt.datatransfer.Clipboard
@@ -33,11 +38,13 @@ import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
+import java.util.concurrent.Executor
 import javax.imageio.ImageIO
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JEditorPane
+import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JScrollPane
@@ -720,6 +727,8 @@ private fun checkLocalization() {
     check(workbenchMessage(Locale.CHINA, "没有匹配的任务") == "没有匹配的任务")
     check(workbenchMessage(Locale.CHINA, "发送") == "发送")
     check(workbenchMessage(Locale.JAPAN, "恢复…") == "Restore…")
+    check(workbenchMessage(Locale.ENGLISH, "已移除") == "Removed")
+    check(workbenchMessage(Locale.ENGLISH, "查看历史补丁 · {0}", "a.kt") == "View historical patch · a.kt")
     check(workbenchMessage(Locale.ENGLISH, "附件 {0}", 3) == "Attachments 3")
     check(workbenchMessage(Locale.CHINA, "已选 {0}/{1} 个差异块", 1, 2) == "已选 1/2 个差异块")
     check(WorkbenchLanguage.fromId(null) == WorkbenchLanguage.STUDIO)
@@ -1103,7 +1112,7 @@ private fun checkWorkbenchIdle(scope: CoroutineScope, client: CodexClient) = Swi
     println("Lazy workbench, hidden idle timeout, reopen and busy safeguards passed")
 }
 
-private fun checkRevert(directory: Path) {
+private suspend fun checkRevert(directory: Path) {
     Files.createDirectory(directory)
     fun git(vararg args: String): String {
         val process = ProcessBuilder(listOf("git", "-C", directory.toString()) + args).redirectErrorStream(true).start()
@@ -1144,6 +1153,104 @@ private fun checkRevert(directory: Path) {
     check(Files.readString(edited) == "before\n")
     check(Files.readString(unrelated) == "user work\n")
     println("Turn change summaries, patch coverage, rollback and dirty-workspace protection passed")
+
+    Files.delete(edited)
+    val mixed = git("diff")
+    val deletion = git("diff", "--", "edited.txt")
+    check(runCatching { applyReversePatch(directory, deletion) }.exceptionOrNull()?.message == ui("文件已移除，无法恢复。"))
+    check(Files.notExists(edited) && Files.readString(unrelated) == "user work\n")
+    checkRemovedFiles(directory, mixed, deletion)
+}
+
+private suspend fun checkRemovedFiles(base: Path, patch: String, deletion: String) = coroutineScope {
+    val type = Project::class.java
+    val project = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
+        when (method.name) {
+            "getBasePath" -> base.toString()
+            "isDisposed" -> false
+            else -> error(method.name)
+        }
+    } as Project
+    val dispatcher = Executor { SwingUtilities.invokeLater(it) }.asCoroutineDispatcher()
+    val scope = CoroutineScope(coroutineContext + dispatcher)
+    suspend fun onEdt(block: () -> Unit) {
+        withContext(dispatcher) { block() }
+        coroutineContext.job.children.toList().joinAll()
+    }
+    fun controls(root: JComponent): List<JComponent> =
+        listOf(root) + root.components.filterIsInstance<JComponent>().flatMap { controls(it) }
+    val outputs = mutableListOf<Pair<String?, String>>()
+    val restored = mutableListOf<String>()
+    val files = summarizeChanges(emptyList(), patch, base).files
+    val entry = ChatEntry("mixed", "changes", localizedText("本轮完成"), "", changedFiles = files)
+    val review = ReviewDiff(entry.id, patch, true, splitRestorePatch(patch))
+    check(files.single { it.path == "edited.txt" }.kind == "delete")
+    check(historicalPatch(files.first { it.path == "edited.txt" }, review.copy(remaining = emptyList()), base) == deletion)
+    lateinit var card: ChangedFilesCard
+    fun button(text: String) = controls(card).filterIsInstance<JButton>().single { it.text == text }
+    fun restore(text: String) = controls(button(text).parent as JPanel).filterIsInstance<JButton>().single { it.text.isEmpty() }
+    fun removedCount() = controls(card).filterIsInstance<JLabel>().count { it.isVisible && it.text == ui("已移除") }
+    onEdt {
+        card = ChangedFilesCard(project, scope, { error("Unexpected turn restore") }, { _, path -> restored.add(path) }) { _, text, path ->
+            outputs.add(path to text)
+        }
+        card.update(entry, review, true)
+    }
+    onEdt {
+        check(removedCount() == 1 && !restore("edited.txt").isEnabled && restore("unrelated.txt").isEnabled)
+        check(!button(ui("还原本轮…")).isEnabled)
+        restore("edited.txt").doClick(0)
+        restore("unrelated.txt").doClick(0)
+        button("edited.txt").doClick(0)
+    }
+    check(restored == listOf("unrelated.txt") && outputs.single() == ("edited.txt" to deletion))
+
+    // 先修改临时文件，随后由终端清理。历史中保留的是 update，且可能没有整轮补丁。
+    val tmp = base.resolve("work/测试 Example.kt")
+    val hunk = "@@ -1 +1 @@\n-old\n+new\n"
+    val edit = ChangedFile(tmp.toString(), "update", LineChanges(1, 1), hunk)
+    val history = summarizeChanges(listOf(edit), null, base).files
+    val recorded = checkNotNull(restoreFromHistory(edit, base))
+    val previous = ReviewDiff("history", recorded.text(), true, listOf(recorded))
+    val loaded = entry.copy(id = previous.entryId, changedFiles = history)
+    onEdt { card.update(loaded, previous, true) }
+    onEdt {
+        check(removedCount() == 1 && !restore("测试 Example.kt").isEnabled)
+        button("测试 Example.kt").doClick(0)
+    }
+    check(outputs.last().second == recorded.text() && Files.notExists(tmp))
+    Files.createDirectories(tmp.parent)
+    Files.writeString(tmp, "new\n")
+    val folderPath = tmp.parent.toString().replace('\\', '/')
+    onEdt { card.refreshAffectedFiles(setOf(folderPath)) }
+    onEdt { check(removedCount() == 0 && restore("测试 Example.kt").isEnabled && button(ui("还原本轮…")).isEnabled) }
+    Files.delete(tmp)
+    Files.delete(tmp.parent)
+    onEdt { card.refreshAffectedFiles(setOf(folderPath)) }
+    onEdt { check(removedCount() == 1 && !restore("测试 Example.kt").isEnabled) }
+    Files.createDirectories(tmp.parent)
+    Files.writeString(tmp, "new\n")
+    onEdt { card.update(loaded, previous, false) }
+    onEdt { card.update(loaded, previous, true) }
+    onEdt { check(removedCount() == 0 && restore("测试 Example.kt").isEnabled) }
+    Files.delete(tmp)
+    onEdt { button("测试 Example.kt").doClick(0) }
+    onEdt {
+        check(removedCount() == 1 && !restore("测试 Example.kt").isEnabled && !button(ui("还原本轮…")).isEnabled)
+        card.update(loaded, null, true, languageChanged = true)
+    }
+    onEdt { button("测试 Example.kt").doClick(0) }
+    check(outputs.size == 4 && outputs.last().second == hunk)
+    val multiple = summarizeChanges(listOf(edit, edit.copy(diff = "@@ -1 +1 @@\n-new\n+last\n")), null, base).files.single()
+    check(historicalPatch(multiple, null, base)?.contains("+last") == true)
+    onEdt { card.update(loaded.copy(changedFiles = listOf(edit.copy(diff = null))), null, true) }
+    onEdt { button("测试 Example.kt").doClick(0) }
+    onEdt {
+        check(outputs.size == 4 && !restore("测试 Example.kt").isEnabled)
+        check(controls(card).filterIsInstance<JLabel>().any { it.isVisible && it.text == ui("未记录此文件的历史补丁。") })
+    }
+    check(Files.notExists(tmp) && Files.notExists(base.resolve("edited.txt")))
+    println("Removed files, isolated historical previews, transient files and per-file restore controls passed")
 }
 
 private fun checkFileRestore(directory: Path) {

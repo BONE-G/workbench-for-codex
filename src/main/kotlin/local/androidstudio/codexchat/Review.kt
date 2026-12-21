@@ -10,13 +10,13 @@ import com.intellij.openapi.diff.impl.patch.PatchReader
 import com.intellij.openapi.diff.impl.patch.PatchSyntaxException
 import com.intellij.openapi.diff.impl.patch.TextFilePatch
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.fileTypes.PlainTextFileType
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.vfs.LocalFileSystem
-import com.intellij.vcsUtil.VcsUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,8 +41,10 @@ internal fun summarizeChanges(edits: List<ChangedFile>, patch: String?, cwd: Pat
     val files = byPath.mapValuesTo(LinkedHashMap()) { (_, editsForFile) ->
         val last = editsForFile.last()
         // 多次修改同一文件时，单次编辑行数不能当成整轮净变化。
+        val history = if (editsForFile.size == 1) last.diff else
+            editsForFile.mapNotNull { it.diff }.joinToString("\n").ifBlank { null }
         last.copy(path = last.movePath ?: last.path, counts = if (editsForFile.size == 1) last.counts else null,
-            diff = null, movePath = null)
+            diff = history, movePath = null)
     }
     if (patch.isNullOrBlank()) return ChangeSummary(files.values.toList(), false)
     val parsed = try {
@@ -69,7 +71,7 @@ internal fun summarizeChanges(edits: List<ChangedFile>, patch: String?, cwd: Pat
             file.isNewFile -> "add"
             file.isDeletedFile -> "delete"
             else -> previous?.kind ?: "update"
-        }, counts)
+        }, counts, previous?.diff)
     }
     return ChangeSummary(files.values.toList(), patchedPaths.isNotEmpty() && patchedPaths.containsAll(byPath.keys))
 }
@@ -95,45 +97,61 @@ internal fun readChangedFiles(item: JsonObject): List<ChangedFile> {
     }
 }
 
-internal fun showPatch(project: Project, patch: String) {
+internal fun historicalPatch(file: ChangedFile, review: ReviewDiff?, base: Path?): String? {
+    val key = reviewPath(file.path, base)
+    // 部分还原会修改 remaining。优先使用最初按完整路径记录的内容，避免重新解析带空格的文件名。
+    if (review != null) {
+        review.original.firstOrNull { it.path == key }?.let { return it.text() }
+        review.historicalSteps[key]?.let { return it.joinToString("") { step -> step.text() } }
+        if (review.original.isEmpty() && review.patch.isNotBlank()) {
+            splitRestorePatch(review.patch).firstOrNull { it.path == key }?.let { return it.text() }
+        }
+    }
+    return file.diff?.takeIf { it.isNotBlank() }
+}
+
+internal fun showPatch(project: Project, patch: String, path: String? = null) {
     val factory = DiffContentFactory.getInstance()
+    if (path != null) {
+        val type = FileTypeManager.getInstance().getFileTypeByFileName("history.patch")
+        DiffManager.getInstance().showDiff(project, SimpleDiffRequest(ui("历史补丁 · {0}", path),
+            factory.createEmpty(), factory.create(project, patch, type), null, path))
+        return
+    }
     DiffManager.getInstance().showDiff(project, SimpleDiffRequest(ui("Codex 本轮补丁"),
         factory.create(project, "", PlainTextFileType.INSTANCE),
         factory.create(project, patch, PlainTextFileType.INSTANCE), ui("补丁前"), ui("本轮补丁")))
 }
 
-internal suspend fun showFileDiff(project: Project, path: String, kind: String) {
+internal suspend fun showFileDiff(project: Project, changeFile: ChangedFile, onMissing: suspend () -> Unit) {
     try {
-        val resolved = project.basePath?.let { Path.of(it).resolve(path).normalize() } ?: Path.of(path)
+        val resolved = project.basePath?.let { Path.of(it).resolve(changeFile.path).normalize() } ?: Path.of(changeFile.path)
+        // 临时目录可能已被命令行清理，但 IDE 的虚拟文件仍在缓存中。
+        if (changeFile.kind == "delete" || withContext(Dispatchers.IO) { Files.notExists(resolved) }) return onMissing()
+        if (project.isDisposed) return
         val localPath = resolved.toString().replace('\\', '/')
         val local = LocalFileSystem.getInstance()
         val file = local.findFileByPath(localPath)?.takeIf { it.isValid }
             ?: withContext(Dispatchers.IO) { local.refreshAndFindFileByNioFile(resolved) }
         if (project.isDisposed) return
-        if (file != null && (file.isDirectory || file.fileType.isBinary)) {
+        if (file == null || !file.isValid) return onMissing()
+        if (file.isDirectory || file.fileType.isBinary) {
             openWorkbenchFile(project, file, null)
             return
         }
-        val changes = ChangeListManager.getInstance(project)
-        val change = if (file != null) changes.getChange(file) else changes.getChange(VcsUtil.getFilePath(localPath, false))
+        val change = ChangeListManager.getInstance(project).getChange(file)
         val contents = DiffContentFactory.getInstance()
         val before = withContext(Dispatchers.IO) { change?.beforeRevision?.content }
         if (project.isDisposed) return
-        if (file == null) {
-            if (before != null) {
-                DiffManager.getInstance().showDiff(project, SimpleDiffRequest(resolved.fileName.toString(),
-                    contents.create(project, before, PlainTextFileType.INSTANCE), contents.createEmpty(), ui("版本库"), ui("已删除")))
-            } else Messages.showInfoMessage(project, path, ui("文件已移除或尚未刷新"))
-            return
-        }
-        if (before.isNullOrEmpty() && change == null && kind != "add") {
+        if (!file.isValid) return onMissing()
+        if (before.isNullOrEmpty() && change == null && changeFile.kind != "add") {
             openWorkbenchFile(project, file, null)
             return
         }
         val after = readAction { if (file.isValid) FileDocumentManager.getInstance().getDocument(file) else null }
         if (after == null) {
             if (file.isValid) openWorkbenchFile(project, file, null)
-            else Messages.showInfoMessage(project, path, ui("文件已移除或尚未刷新"))
+            else onMissing()
             return
         }
         DiffManager.getInstance().showDiff(project, SimpleDiffRequest(file.name, contents.create(project, before.orEmpty(), file.fileType),
@@ -157,8 +175,12 @@ internal fun verifySavedFiles(project: Project, paths: Set<Path>? = null): Boole
     return true
 }
 
-internal fun applyReversePatch(cwd: Path, patch: String) {
+internal fun applyReversePatch(cwd: Path, patch: String, targets: List<RestoreFilePatch> = splitRestorePatch(patch)) {
     require(patch.isNotBlank()) { ui("没有可还原的补丁") }
+    // 点击恢复后文件还可能被清理。Git 允许反向应用删除补丁，需在写入前单独拦截。
+    require(targets.none { Files.notExists(cwd.resolve(it.path)) }) {
+        ui("文件已移除，无法恢复。")
+    }
     val patchFile = Files.createTempFile("codex-studio-patch-", ".diff")
     val outputFile = Files.createTempFile("codex-studio-git-", ".log")
     try {

@@ -51,6 +51,7 @@ internal data class ReviewDiff(
     val canReverse: Boolean,
     val remaining: List<RestoreFilePatch>,
     val historicalSteps: Map<String, List<RestoreFilePatch>> = emptyMap(),
+    val original: List<RestoreFilePatch> = remaining,
 )
 
 internal data class HistoryIssue(val threadId: String, val message: WorkbenchText, val readOnly: Boolean)
@@ -800,7 +801,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
             !verifySavedFiles(project)) return
         if (Messages.showYesNoDialog(project, ui("恢复此轮中剩余的 Codex 改动？"), ui("还原本轮"),
                 ui("还原本轮"), ui("取消"), Messages.getQuestionIcon()) != Messages.YES) return
-        applyRestore(diff, diff.remaining.joinToString("") { it.text() }, emptyList())
+        applyRestore(diff, diff.remaining.joinToString("") { it.text() }, emptyList(), diff.remaining)
     }
 
     fun reverseFile(diff: ReviewDiff, path: String) {
@@ -840,17 +841,17 @@ internal class ChatSession(private val project: Project, private val scope: Coro
             else file.hunks.filterNot { it.id in dialog.selection }.takeIf { it.isNotEmpty() }
                 ?.let { listOf(file.copy(hunks = it)) }.orEmpty()
         }
-        applyRestore(diff, text, remaining)
+        applyRestore(diff, text, remaining, listOf(file))
     }
 
-    private fun applyRestore(diff: ReviewDiff, patch: String, remaining: List<RestoreFilePatch>) {
+    private fun applyRestore(diff: ReviewDiff, patch: String, remaining: List<RestoreFilePatch>, targets: List<RestoreFilePatch>) {
         val base = cwd ?: return
         if (busy || reviewDiffs[diff.entryId] !== diff) return
         revertingPatch = true
         setStatus(localizedText("正在恢复所选改动"))
         perform(localizedText("恢复改动")) {
             try {
-                withContext(Dispatchers.IO) { applyReversePatch(base, patch) }
+                withContext(Dispatchers.IO) { applyReversePatch(base, patch, targets) }
                 reviewDiffs = reviewDiffs + (diff.entryId to diff.copy(remaining = remaining))
                 LocalFileSystem.getInstance().refresh(true)
                 setStatus(localizedText("已恢复所选改动"))

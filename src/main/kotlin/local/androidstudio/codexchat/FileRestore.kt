@@ -162,7 +162,7 @@ internal fun compareHistoricalEdits(cwd: Path, steps: List<RestoreFilePatch>): R
         git("config", "core.autocrlf", "false")
         val staged = git("hash-object", "-w", "--no-filters", "--", path).trim()
         git("update-index", "--add", "--cacheinfo", "100644,$staged,$path")
-        for (step in steps.asReversed()) applyReversePatch(repo, step.text())
+        for (step in steps.asReversed()) applyReversePatch(repo, step.text(), listOf(step))
         val patch = git("-c", "core.quotePath=false", "diff", "--binary", "--no-ext-diff", "--no-textconv",
             "--color=never", "-R", "--src-prefix=b/", "--dst-prefix=a/", "--", path)
         return splitRestorePatch(patch).singleOrNull()?.takeIf { it.path == path }
