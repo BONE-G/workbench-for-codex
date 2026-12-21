@@ -54,7 +54,8 @@ internal data class ReviewDiff(
     val original: List<RestoreFilePatch> = remaining,
 )
 
-internal data class HistoryIssue(val threadId: String, val message: WorkbenchText, val readOnly: Boolean)
+internal data class HistoryIssue(val threadId: String, val message: WorkbenchText, val readOnly: Boolean,
+    val needsCliSetup: Boolean = false)
 internal data class ThreadHistory(val response: JsonObject, val readOnly: Boolean)
 private const val HISTORY_TURN_LIMIT = 60
 
@@ -674,8 +675,9 @@ internal class ChatSession(private val project: Project, private val scope: Coro
             } catch (error: Exception) {
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
                 // 切换失败时不能把新草稿发给仍显示的上一个任务。
-                val message = localizedText("{0}失败。 {1}", localizedText("载入任务"), errorText(error))
-                historyIssue = HistoryIssue(id, message, readOnly = false)
+                val detail = if (error is CodexUnavailable) localizedText(error.messageKey) else errorText(error)
+                val message = localizedText("{0}失败。 {1}", localizedText("载入任务"), detail)
+                historyIssue = HistoryIssue(id, message, readOnly = false, needsCliSetup = error is CodexUnavailable)
                 setStatus(message)
             } finally {
                 historyLoading = false

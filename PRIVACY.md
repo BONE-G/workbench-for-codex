@@ -1,8 +1,10 @@
 # Workbench for Codex privacy notice
 
-Version 0.6.7 · 2026-12-21 · Maintained by [BONE-G](https://github.com/BONE-G)
+Version 0.6.8 · 2026-12-21 · Maintained by [BONE-G](https://github.com/BONE-G)
 
 ## Where data goes
+
+Automatic CLI discovery checks local installation paths, desktop app bundles and the current and older versions of the same IDE. On Windows, it can use Windows PowerShell to query the installation path of the registered OpenAI.Codex package. Discovery does not download or install software.
 
 The plugin connects to a locally installed Codex process in a trusted project after you grant project permission. The plugin has no developer-operated model relay or analytics endpoint. Codex may send requests to your configured model provider and use tools or MCP servers that you have configured. Their terms and retention settings apply. A local Codex process does not guarantee that the contents of your requests stay on this computer.
 
@@ -25,6 +27,8 @@ To stop new requests, stop any running work and revoke project data permission f
 For general questions, use [the project issue tracker](https://github.com/BONE-G/workbench-for-codex/issues). Issues are public. Never post private code, credentials, logs containing personal data or private screenshots there. For sensitive inquiries, use the private contact address on the publisher's Marketplace profile when available.
 
 ## 中文说明
+
+自动查找 CLI 时，插件检查本机安装路径、桌面应用以及当前和旧版同款 IDE 的代理缓存。在 Windows 上，插件可能通过系统自带的 PowerShell 查询已注册的 OpenAI.Codex 应用安装位置。查找过程不会下载或安装软件。
 
 本插件在受信任的项目中获得授权后连接本机 Codex。打开工作台时可以查询登录状态、模型和最近对话。插件没有开发者运营的模型中转或统计服务。Codex 可将请求交给配置的模型提供方，并按权限访问文件、执行命令、联网或调用 MCP 等工具。各服务依照自己的规则处理和保存数据。
 

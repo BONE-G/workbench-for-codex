@@ -2,9 +2,9 @@
 
 An independent, open-source tool window for running Codex in IntelliJ IDEA, WebStorm and Android Studio. It supports IntelliJ Platform builds 242 through 263.* (2024.2–2026.3). Attach files, steer a running task, queue follow-ups, review or restore changes, and draft Git commit messages. The interface supports English and Simplified Chinese.
 
-Install a compatible Codex CLI separately and sign in to your provider. The plugin uses the local app-server, and your provider may charge for model usage. The plugin asks for project permission before connecting. Inline completion is off by default. Read the [privacy notice](PRIVACY.md) before sharing code.
+The plugin uses a local Codex CLI with app-server support. A standalone [Codex CLI](https://github.com/openai/codex) installation (`npm install -g @openai/codex`) works across IDE upgrades. On Windows and macOS the plugin can also use a compatible CLI from the desktop app or the IDE's Codex agent cache. Sign in to your provider, which may charge for model usage. The plugin asks for project permission before connecting. Inline completion is off by default. Read the [privacy notice](PRIVACY.md) before sharing code.
 
-To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The release build uses Android Studio 2026.2.3 with its bundled Java runtime and Kotlin 2.4 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
+To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.6.8 release build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
 
 ## Codex 工作台
 
@@ -13,14 +13,16 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 ## 安装
 
 1. 在 IDE 中打开 **Settings → Plugins**。
-2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.6.7.zip**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.6.8.zip**。
 3. 重启 IDE，打开右侧 **Codex 工作台**。
 
 工作台按项目记住窗口的打开状态。关闭项目或退出 IDE 时，保持工作台打开，下次进入该项目就会自动显示并按原有授权恢复最近的对话。手动收起工作台后，下次保持收起。窗口的位置、大小和停靠方式仍由 Studio 管理。
 
 空白工作台按需启动 Codex。收起窗口并空闲 2 分钟后，工作台会关闭该项目的聊天进程，保留输入框草稿和附件。任务运行、等待审批或消息排队时不会回收。重新展开会自动连接原对话。已启用的行内补全独立运行，连续 2 分钟未使用也会释放进程。
 
-插件从 PATH、macOS 的 Homebrew 等常用目录或当前 IDE 已下载的 ACP 代理中查找 Codex。Windows 也会识别 npm 安装的原生 codex.exe 和 WinGet 链接。首次打开可先选择模型和推理强度，不会发送消息；未安装 CLI 时可从配置入口打开安装指南。也可以在 **Settings → Tools → Codex 工作台** 指定 Codex 可执行文件。已有 Codex 登录由 CLI 读取。需要登录时，在聊天的 **⋯** 菜单选择 **使用 ChatGPT 登录**，在浏览器中完成登录。
+在 **Settings → Tools → Codex 工作台** 将可执行文件留空即可自动查找。Windows 和 macOS 依次检查 PATH 和常用安装位置、当前 IDE 的 Codex 代理、桌面应用内置的 CLI、同一 IDE 的旧版代理缓存。Windows 支持 npm 原生程序和 WinGet 链接，macOS 支持 Homebrew。手动指定的路径失效时，请重新选择或清空路径，再点击 **重试**。
+
+推荐用 `npm install -g @openai/codex` 独立安装一次，多个 IDE 和新版 IDE 可以共用。插件不会自动安装软件。首次打开可先选择模型和推理强度，不会发送消息。已有 Codex 登录由 CLI 读取。需要登录时，在聊天的 **⋯** 菜单选择 **使用 ChatGPT 登录**，在浏览器中完成登录。
 
 使用前请阅读[隐私说明](PRIVACY.md)。插件免费，模型服务可能按提供方的规则收费。
 

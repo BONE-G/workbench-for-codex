@@ -245,7 +245,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     private val approvalArea = JPanel(BorderLayout())
     private val queueArea = JPanel(BorderLayout())
     private val planArea = JPanel(BorderLayout())
-    private val notice = ComposerNotice(session::refreshStatus, session::fork)
+    private val notice = ComposerNotice(session::refreshStatus, session::fork, ::openCodexSettings)
     private val attach = composerButton(AllIcons.General.Add).localize { toolTipText = ui("添加附件 · 可粘贴截图或拖入文件") }
     private val addCurrent = composerButton(AllIcons.Actions.ListFiles).localize { toolTipText = ui("添加当前编辑的文件") }
     private val sendIcon = IconLoader.getIcon("/icons/workbenchSend.svg", ChatPanel::class.java)
@@ -1540,7 +1540,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
     }
 }
 
-internal class ComposerNotice(retry: () -> Unit, fork: () -> Unit) : JPanel(BorderLayout(JBUI.scale(7), 0)) {
+internal class ComposerNotice(retry: () -> Unit, fork: () -> Unit, configure: () -> Unit) : JPanel(BorderLayout(JBUI.scale(7), 0)) {
     private val message = JBTextArea().apply {
         isEditable = false
         isOpaque = false
@@ -1551,10 +1551,12 @@ internal class ComposerNotice(retry: () -> Unit, fork: () -> Unit) : JPanel(Bord
     }
     private val reconnect = chatButton().apply { addActionListener { retry() } }
     private val branch = chatButton().apply { addActionListener { fork() } }
+    private val setup = chatButton().apply { addActionListener { configure() } }
     private val actions = JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(2))).apply {
         isOpaque = false
         add(reconnect)
         add(branch)
+        add(setup)
     }
 
     init {
@@ -1577,6 +1579,8 @@ internal class ComposerNotice(retry: () -> Unit, fork: () -> Unit) : JPanel(Bord
         reconnect.text = if (issue?.readOnly == true) ui("重试连接") else ui("重试")
         branch.text = ui("在新分支中继续")
         branch.isVisible = issue?.readOnly == true
+        setup.text = ui("配置 Codex CLI")
+        setup.isVisible = issue?.needsCliSetup == true
     }
 }
 

@@ -1,7 +1,7 @@
 <idea-plugin require-restart="true" url="https://github.com/BONE-G/workbench-for-codex">
   <id>local.androidstudio.codexchat</id>
   <name>Workbench for Codex</name>
-  <version>0.6.7</version>
+  <version>0.6.8</version>
   <vendor>BONE-G</vendor>
   <resource-bundle>messages.CodexWorkbenchBundle</resource-bundle>
   <idea-version since-build="242" until-build="263.*"/>
@@ -21,6 +21,7 @@
   ]]></description>
   <change-notes><![CDATA[
     <ul>
+      <li>Find Codex after IDE upgrades on Windows and macOS using a local desktop installation or an earlier IDE cache. Open CLI settings directly if a task cannot load because the executable is missing.</li>
       <li>Mark removed files in the change list, open their recorded patches on click, and prevent restoring missing files.</li>
       <li>Show the first attachment immediately and resize the composer as files are added or removed.</li>
       <li>Detect Windows npm and WinGet Codex installations and keep the first model-picker click while the catalog loads.</li>

@@ -123,14 +123,15 @@ private fun checkCodexDiscovery(staging: Path) {
     val armExe = Files.writeString(armModule.resolve("codex.exe"), "arm64 nested npm native fixture")
     check(detectWindows("", arm = true).path == armExe)
     println("Windows Codex discovery: GUI PATH, npm native x64/ARM64, WinGet and invalid shim tests passed")
+    checkCodexUpgrade(staging, npmExe)
     if (com.intellij.openapi.util.SystemInfo.isWindows) return
     val brew = Files.createDirectory(staging.resolve("brew"))
     val binary = Files.writeString(brew.resolve("codex"), "fixture")
     check(binary.toFile().setExecutable(true))
     val first = Files.writeString(guiPath.resolve("codex"), "fixture")
     check(first.toFile().setExecutable(true))
-    fun detect(explicit: String = "", path: String = "", agent: List<Path> = emptyList()) =
-        locateCodex(explicit, path, null, windows = false, mac = true, agentPaths = agent, macDirs = listOf(brew))
+    fun detect(explicit: String = "", path: String = "") =
+        locateCodex(explicit, path, null, windows = false, mac = true, macDirs = listOf(brew))
     check(detect().path == binary)
     check(detect(path = guiPath.toString()).path == first)
     check(detect(path = "." + java.io.File.pathSeparator + "relative").path == binary)
@@ -138,11 +139,84 @@ private fun checkCodexDiscovery(staging: Path) {
     check(detect(explicit = brew.toString()).problem == INVALID_CODEX_PATH)
     check(detect(explicit = "nonexistent/codex").problem == INVALID_CODEX_PATH)
     check(locateCodex("", "", null, windows = false, mac = false).problem == MISSING_CODEX)
-    check(locateCodex("", "", null, windows = false, mac = true, agentPaths = listOf(first), macDirs = emptyList()).path == first)
     check(first.toFile().setExecutable(false))
     check(detect(path = guiPath.toString()).path == binary)
     check(detect(explicit = first.toString()).problem == INVALID_CODEX_PATH)
     println("Codex discovery: macOS GUI PATH, precedence, missing/invalid settings and Windows executable passed")
+}
+
+private fun checkCodexUpgrade(staging: Path, npm: Path) {
+    val root = staging.resolve("ide")
+    val current = root.resolve("AndroidStudio2026.3.1")
+    fun fixture(path: Path): Path {
+        Files.createDirectories(path.parent)
+        Files.writeString(path, "fixture")
+        if (!com.intellij.openapi.util.SystemInfo.isWindows) check(path.toFile().setExecutable(true))
+        return path
+    }
+    fun agent(ide: Path, version: String, nested: Boolean = false): Path {
+        val modules = ide.resolve("acp-agents/codex-acp/$version/node_modules/@openai")
+        val folder = if (nested) modules.resolve("codex/node_modules/@openai") else modules
+        return fixture(folder.resolve("codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"))
+    }
+    var desktop: Path? = null
+    var queries = 0
+    fun detect(explicit: String = "", installed: List<Path> = emptyList()) =
+        locateCodex(explicit, "relative;.", null, windows = true, mac = false, windowsFallbacks = installed,
+            systemDir = current) { queries++; desktop }
+
+    for (name in listOf("WebStorm2026.2", "AndroidStudio2026.4", "AndroidStudio2026.2.3.backup")) {
+        agent(root.resolve(name), "3.0.0")
+    }
+    check(detect().problem == MISSING_CODEX)
+    val previous = root.resolve("AndroidStudio2026.2.3")
+    val oldest = agent(root.resolve("AndroidStudio2026.2.1"), "3.0.0")
+    val older = agent(previous, "2.9.0")
+    val latest = agent(previous, "2.16.0", nested = true)
+    check(detect().path == latest)
+    Files.delete(latest)
+    check(detect().path == older)
+    Files.delete(older)
+    check(detect().path == oldest)
+
+    val packages = staging.resolve("WindowsApps")
+    val location = packages.resolve("OpenAI.Codex_26.1.0.0_x64__2p2nqsd0c76g0")
+    val binary = fixture(location.resolve("app/resources/codex.exe"))
+    desktop = windowsPackageCodex(location.toString())
+    check(detect().path == binary)
+    Files.delete(binary)
+    check(detect().path == oldest)
+    val upgrade = packages.resolve("OpenAI.Codex_26.2.0.0_arm64__2p2nqsd0c76g0")
+    val updated = fixture(upgrade.resolve("app/resources/codex-cli/bin/codex.exe"))
+    desktop = windowsPackageCodex(upgrade.toString())
+    check(detect().path == updated)
+    val other = packages.resolve("OpenAI.Codex_26.1.0.0_x64__other")
+    fixture(other.resolve("app/resources/codex.exe"))
+    check(windowsPackageCodex(other.toString()) == null)
+
+    queries = 0
+    val active = agent(current, "2.15.0")
+    check(detect().path == active)
+    check(detect(installed = listOf(npm)).path == npm)
+    check(detect(oldest.toString(), listOf(npm)).path == oldest)
+    check(detect(binary.toString(), listOf(npm)).problem == INVALID_CODEX_PATH)
+    check(queries == 0)
+
+    val mac = root.resolve("WebStorm2026.3")
+    val applications = staging.resolve("Applications")
+    fun detectMac(arm: Boolean) = locateCodex("", "", null, windows = false, mac = true,
+        macDirs = emptyList(), systemDir = mac, arm = arm) { macDesktopCodex(listOf(applications)) }
+    val app = fixture(applications.resolve("Codex.app/Contents/Resources/codex"))
+    check(detectMac(false).path == app)
+    Files.delete(app)
+    val bundled = fixture(applications.resolve("ChatGPT.app/Contents/Resources/codex-cli/bin/codex"))
+    check(detectMac(true).path == bundled)
+    Files.delete(bundled)
+    val modules = root.resolve("WebStorm2026.2/acp-agents/codex-acp/2.15.0/node_modules/@openai")
+    val silicon = fixture(modules.resolve("codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"))
+    val intel = fixture(modules.resolve("codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex"))
+    check(detectMac(true).path == silicon && detectMac(false).path == intel)
+    println("Codex upgrade: IDE cache migration, Windows and macOS desktop layouts and precedence passed")
 }
 
 private fun checkWindowRestore() {
@@ -259,12 +333,13 @@ private fun checkTaskHistoryPanel() = SwingUtilities.invokeAndWait {
 private fun checkComposerNotice() = SwingUtilities.invokeAndWait {
     var retries = 0
     var forks = 0
-    val notice = ComposerNotice({ retries++ }, { forks++ })
+    var setups = 0
+    val notice = ComposerNotice({ retries++ }, { forks++ }, { setups++ })
     val issue = HistoryIssue("shared", WorkbenchText("Another writer"), readOnly = true)
     notice.update(issue, null, false)
     val message = notice.components.filterIsInstance<JTextArea>().single()
     val actions = notice.components.filterIsInstance<JPanel>().single()
-    val buttons = actions.components.filterIsInstance<JButton>()
+    val buttons = actions.components.filterIsInstance<JButton>().filter { it.isVisible }
     check(notice.isVisible && message.text == "Another writer" && !message.isEditable)
     check(buttons.size == 2 && buttons.all { it.isVisible } && retries == 0 && forks == 0)
     actions.setSize(buttons.maxOf { it.preferredSize.width } + 16, 1)
@@ -275,11 +350,18 @@ private fun checkComposerNotice() = SwingUtilities.invokeAndWait {
     check(retries == 1 && forks == 1)
     notice.update(issue.copy(readOnly = false), null, false)
     check(buttons.first().isVisible && !buttons.last().isVisible)
+    notice.update(issue.copy(readOnly = false, needsCliSetup = true), null, false)
+    val setup = actions.components.filterIsInstance<JButton>().single { it.isVisible && it !== buttons.first() }
+    check(setup.text == ui("配置 Codex CLI"))
+    setup.doClick(0)
+    check(setups == 1 && retries == 1 && forks == 1)
+    notice.update(issue.copy(readOnly = false), null, false)
+    check(!setup.isVisible)
     notice.update(null, WorkbenchText("Send failed"), false)
     check(message.text == "Send failed" && !actions.isVisible)
     notice.update(null, null, false)
     check(!notice.isVisible)
-    println("Composer errors, retry and explicit fork controls passed")
+    println("Composer errors, retry, CLI setup and explicit fork controls passed")
 }
 
 private suspend fun checkHistoryMarkdown(workspace: Path) {

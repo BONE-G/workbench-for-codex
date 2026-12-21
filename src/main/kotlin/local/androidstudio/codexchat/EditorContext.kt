@@ -55,18 +55,11 @@ internal data class CodexLocation(val path: Path?, val problem: String? = null) 
 internal fun codexLocation(): CodexLocation {
     val configured = PropertiesComponent.getInstance().getValue(EXECUTABLE_KEY).orEmpty()
     val arm = System.getProperty("os.arch").lowercase() in setOf("arm64", "aarch64")
-    val platform = if (arm) "arm64" else "x64"
-    val arch = if (arm) "aarch64" else "x86_64"
-    val agent = when {
-        SystemInfo.isWindows -> "codex-win32-$platform/vendor/$arch-pc-windows-msvc/bin/codex.exe"
-        SystemInfo.isMac -> "codex-darwin-$platform/vendor/$arch-apple-darwin/bin/codex"
-        else -> null
-    }
-    val versions = Path.of(PathManager.getSystemPath(), "acp-agents", "codex-acp")
-    return locateCodex(configured, System.getenv("PATH").orEmpty(), System.getProperty("user.home"),
-        SystemInfo.isWindows, SystemInfo.isMac, agent?.let { versionedAgentPaths(versions, it) }.orEmpty(),
-        windowsFallbacks = if (SystemInfo.isWindows) windowsCodexPaths(System.getenv("PATH").orEmpty(), arm,
-            System.getenv("APPDATA"), System.getenv("LOCALAPPDATA"), System.getenv("NPM_CONFIG_PREFIX")) else emptyList())
+    val path = System.getenv("PATH").orEmpty()
+    return locateCodex(configured, path, System.getProperty("user.home"), SystemInfo.isWindows, SystemInfo.isMac,
+        windowsFallbacks = if (SystemInfo.isWindows) windowsCodexPaths(path, arm,
+            System.getenv("APPDATA"), System.getenv("LOCALAPPDATA"), System.getenv("NPM_CONFIG_PREFIX")) else emptyList(),
+        systemDir = Path.of(PathManager.getSystemPath()), arm = arm)
 }
 
 internal fun findCodex(): Path? = codexLocation().path
@@ -110,8 +103,10 @@ internal fun windowsCodexPaths(path: String, arm: Boolean, appData: String?, loc
 }
 
 internal fun locateCodex(configured: String, path: String, home: String?, windows: Boolean, mac: Boolean,
-    agentPaths: List<Path> = emptyList(), macDirs: List<Path> = if (mac) macCodexBinDirs(home) else emptyList(),
-    windowsFallbacks: List<Path> = emptyList()): CodexLocation {
+    macDirs: List<Path> = if (mac) macCodexBinDirs(home) else emptyList(), windowsFallbacks: List<Path> = emptyList(),
+    systemDir: Path? = null, arm: Boolean = false, desktop: () -> Path? = {
+        if (windows) windowsDesktopCodex() else macDesktopCodex(listOfNotNull(Path.of("/Applications"), absoluteCodexDir(home)?.resolve("Applications")))
+    }): CodexLocation {
     val explicit = configured.trim()
     if (explicit.isNotEmpty()) {
         val file = runCatching { Path.of(explicit) }.getOrNull()?.takeIf { codexExecutable(it, windows) }
@@ -120,20 +115,11 @@ internal fun locateCodex(configured: String, path: String, home: String?, window
     val binary = if (windows) "codex.exe" else "codex"
     // Ignore empty and relative PATH entries: a project folder must not silently supply a binary.
     val pathDirs = path.split(if (windows) ';' else File.pathSeparatorChar).mapNotNull(::absoluteCodexDir)
-    val file = ((pathDirs + macDirs).map { it.resolve(binary) } + windowsFallbacks + agentPaths).distinct()
+    val userBin = if (windows) absoluteCodexDir(home)?.resolve(".local/bin/codex.exe") else null
+    val file = ((pathDirs + macDirs).map { it.resolve(binary) } + windowsFallbacks + listOfNotNull(userBin)).distinct()
         .firstOrNull { codexExecutable(it, windows) }
+        ?: systemDir?.let { bundledCodex(it, windows, mac, arm, desktop) }
     return CodexLocation(file?.normalize(), if (file == null) MISSING_CODEX else null)
-}
-
-private fun versionedAgentPaths(versions: Path, vendorPath: String): List<Path> {
-    if (!Files.isDirectory(versions)) return emptyList()
-    return runCatching {
-        Files.list(versions).use { children ->
-            children.filter(Files::isDirectory).sorted(compareByDescending<Path> {
-                runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0)
-            }).map { it.resolve("node_modules/@openai/$vendorPath") }.toList()
-        }
-    }.getOrDefault(emptyList())
 }
 
 internal class CommitGenerationSettings : JPanel(BorderLayout(0, JBUI.scale(4))) {
