@@ -85,6 +85,7 @@ private fun runChecks(args: Array<String>) = runBlocking {
     checkAttachments()
     checkTaskHistoryPanel()
     checkComposerNotice()
+    checkQuestionCard(staging)
     checkHistoryMarkdown(sandbox)
     checkCodeLinks(sandbox)
     checkOutputLinks(sandbox)
@@ -362,6 +363,90 @@ private fun checkComposerNotice() = SwingUtilities.invokeAndWait {
     notice.update(null, null, false)
     check(!notice.isVisible)
     println("Composer errors, retry, CLI setup and explicit fork controls passed")
+}
+
+private fun checkQuestionCard(staging: Path) = SwingUtilities.invokeAndWait {
+    val title = "请选择要继续查看的示例文件。"
+    val long = "查看第二个选项中的完整文件名，切换到另一个测试目录再打开说明文档"
+    val item = json("type" to "agentMessage", "delivery" to "async", "id" to "call_choices",
+        "text" to "$title\n- A\n- $long", "questions" to listOf(
+            json("title" to title, "options" to listOf("A", long)),
+            json("title" to "补充说明", "options" to null)))
+    val request = checkNotNull(readQuestions(item, "turn-one"))
+    check(readQuestions(item, "") == null)
+    check(readQuestions(item.deepCopy().apply { remove("delivery") }, "turn-one") == null)
+    check(readQuestions(item.deepCopy().apply { remove("questions") }, "turn-one") == null)
+    check(readQuestions(item.deepCopy().apply { addProperty("type", "userMessage") }, "turn-one") == null)
+    check(runCatching { request.reply(listOf("A", "")) }.isFailure)
+    check(readQuestionReply(item.str("text")) == null)
+    check(readQuestionReply("<send_user_message_question_reply>bad</send_user_message_question_reply>") == null)
+
+    val replies = mutableListOf<Pair<Boolean, String>>()
+    val card = QuestionCard(request, true) { question, answers, active ->
+        replies.add(active to question.reply(answers))
+    }
+    val surface = card.components.filterIsInstance<ChatSurface>().single()
+    val rows = surface.components.filterIsInstance<javax.swing.JRadioButton>()
+    val fields = surface.components.filterIsInstance<JPanel>().flatMap { it.components.toList() }
+        .filterIsInstance<javax.swing.JTextField>()
+    val send = surface.components.filterIsInstance<JPanel>().flatMap { it.components.toList() }
+        .filterIsInstance<JButton>().single()
+    check(rows.size == 2 && rows.none { it.isSelected } && !send.isEnabled)
+    fun layout(width: Int) {
+        card.fitMessageWidth(width)
+        card.setSize(width, card.preferredSize.height)
+        card.doLayout()
+        surface.doLayout()
+        for (component in surface.components) component.doLayout()
+    }
+    refreshWorkbenchFonts(card, workbenchFont().deriveFont(19f))
+    layout(285)
+    val row = rows.last()
+    val wrappedHeight = row.height
+    val text = row.components.filterIsInstance<JTextArea>().single()
+    check(text.height >= text.preferredSize.height && text.height > text.getFontMetrics(text.font).height)
+    check(row.width > 210 && send.width > 0)
+    val x = text.x + text.width / 2
+    val y = row.height / 2
+    check(SwingUtilities.getDeepestComponentAt(row, x, y) === row)
+    for (event in listOf(MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED)) {
+        row.dispatchEvent(MouseEvent(row, event, System.currentTimeMillis(), 0, x, y, 1, false, MouseEvent.BUTTON1))
+    }
+    check(row.isSelected && !send.isEnabled && replies.isEmpty())
+    rows.first().doClick(0)
+    check(rows.first().isSelected && !row.isSelected)
+    fields.first().text = "自定义"
+    check(rows.none { it.isSelected })
+    row.doClick(0)
+    check(row.isSelected && fields.first().text.isBlank())
+    val note = "用引号 \" 和 <标签> 测试。"
+    fields.last().text = note
+    check(send.isEnabled && replies.isEmpty())
+    layout(620)
+    check(row.height < wrappedHeight)
+    card.update(request, true, true, true)
+    check(row.isSelected && fields.last().text == note)
+    send.doClick(0)
+    check(replies.single().first)
+    val payload = replies.single().second
+    val reply = checkNotNull(readQuestionReply(payload))
+    check(reply.itemId == request.itemId && reply.text == "$long\n$note")
+    check(readQuestionReply(readSentUserInput(composeInput(payload, emptyList())).text) == reply)
+    check(readQuestionReply(payload.replaceFirst("call_choices", "different_item")) == null)
+    check(!payload.contains("<标签>") && readQuestionReply("prefix$payload") == null)
+    Files.writeString(staging.resolve("question-reply.txt"), payload)
+    card.update(request.copy(sending = true), true, true, false)
+    send.doClick(0)
+    check(!send.isEnabled && replies.size == 1 && !row.isEnabled)
+    card.update(request, false, true, false)
+    check(send.text == ui("回复并继续") && send.isEnabled && row.isSelected)
+    send.doClick(0)
+    check(replies.last() == (false to payload))
+    card.update(request, false, false, false)
+    check(!send.isEnabled && fields.none { it.isEnabled })
+    card.update(request, false, true, false)
+    check(send.isEnabled && row.isSelected && fields.last().text == note)
+    println("Async questions: full-row click, no default, custom answers, wrap, selection, send and history passed")
 }
 
 private suspend fun checkHistoryMarkdown(workspace: Path) {

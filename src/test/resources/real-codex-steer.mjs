@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
@@ -165,12 +165,18 @@ stream_max_retries = 0
   assert.ok(media.some(item => item.type === "input_image" && JSON.stringify(item).includes("data:image/")), "local image reaches the model as image input");
   assert.ok(media.some(item => item.type === "input_audio" && JSON.stringify(item).includes("data:audio/")), "local audio reaches the model as audio input");
   console.log("Real Codex app-server converted mixed text, image and audio to native model inputs.");
-  const marker = "SECOND_MESSAGE_FOR_THE_SAME_TURN";
+  const reply = readFileSync(path.join(scratch, "question-reply.txt"), "utf8");
+  const answers = JSON.parse(reply.split("\n")[1]);
+  assert.deepEqual(answers.map(item => JSON.parse(item.questionItemId)),
+    [["request_user_input_async", "call_choices", 0], ["request_user_input_async", "call_choices", 1]]);
+  assert.equal(answers[1].answer, '用引号 " 和 <标签> 测试。');
   const steering = await rpc("turn/steer", {threadId: thread.id, expectedTurnId: turn.id,
-    input: [{type: "text", text: marker}, {type: "localAudio", path: audio}]});
+    input: [{type: "text", text: reply}, {type: "localAudio", path: audio}]});
   assert.equal(steering.turnId, turn.id);
   finishFirstResponse();
-  await waitFor(() => requests.some((request) => request.includes(marker)), "follow-up delivered to the model");
+  await waitFor(() => requests.some(request => JSON.parse(request).input.some(item =>
+    item.role === "user" && Array.isArray(item.content) && item.content.some(part => part.text === reply))),
+    "question reply delivered to the model");
   const completed = await waitFor(() => events.find((event) => event.method === "turn/completed" &&
     event.params.turn.id === turn.id), "same turn completed");
   assert.equal(completed.params.turn.status, "completed");

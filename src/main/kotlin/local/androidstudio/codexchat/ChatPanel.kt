@@ -235,6 +235,15 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         viewport.background = chatBackground
     }
     private val cardViews = LinkedHashMap<String, JComponent>()
+    private val questionJump = localizedButton("查看待答问题").apply {
+        isVisible = false
+        foreground = JBColor(0x6041B1, 0xBEAAFF)
+        addActionListener {
+            val pending = session.entries.firstNotNullOfOrNull { it.question } ?: return@addActionListener
+            val card = cardViews["questions:${pending.itemId}"] ?: return@addActionListener
+            card.scrollRectToVisible(java.awt.Rectangle(0, 0, card.width, minOf(card.height, transcript.viewport.height)))
+        }
+    }
     private var renderedEntries = emptyList<ChatEntry>()
     private var renderedReviews = emptyMap<String, ReviewDiff>()
     private var renderedBusy = false
@@ -409,6 +418,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
             val feedback = JPanel(BorderLayout()).apply {
                 isOpaque = false
                 border = JBUI.Borders.empty(5, 3, 2, 3)
+                add(questionJump, BorderLayout.WEST)
                 add(status, BorderLayout.CENTER)
                 add(usage, BorderLayout.EAST)
             }
@@ -1353,7 +1363,9 @@ internal class ChatPanel(private val project: Project, private val session: Chat
 
     private fun renderMessages(languageChanged: Boolean) {
         val entries = session.entries
-        if (!languageChanged && entries == renderedEntries && renderedReviews === session.reviewDiffs && renderedBusy == session.busy) return
+        questionJump.isVisible = entries.any { it.question != null }
+        if (!languageChanged && !questionJump.isVisible && entries == renderedEntries &&
+            renderedReviews === session.reviewDiffs && renderedBusy == session.busy) return
         renderedEntries = entries
         renderedReviews = session.reviewDiffs
         renderedBusy = session.busy
@@ -1376,6 +1388,18 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         var index = 0
         while (index < entries.size) {
             val entry = entries[index]
+            val question = entry.question
+            if (question != null) {
+                val widget = card("questions:${entry.id}") {
+                    QuestionCard(question, session.running) { request, answers, inTurn ->
+                        if (confirmCodexData(project)) session.answerQuestion(request, answers, turnOptions, inTurn)
+                    }
+                } as QuestionCard
+                val enabled = session.canSendToThread && !session.revertingPatch && (!session.running || session.canInsertNow)
+                if (widget.update(question, session.running, enabled, languageChanged)) layoutChanged = true
+                index++
+                continue
+            }
             if (entry.kind == "command") {
                 var end = index + 1
                 while (end < entries.size && entries[end].kind == "command") end++
@@ -1839,6 +1863,7 @@ internal class Transcript : JPanel(), Scrollable {
         var widthChanged = false
         for (component in components) {
             if (component is MessageCard && component.fitMessageWidth(availableWidth)) widthChanged = true
+            if (component is QuestionCard && component.fitMessageWidth(availableWidth)) widthChanged = true
         }
         if (widthChanged) (layout as BoxLayout).invalidateLayout(this)
     }

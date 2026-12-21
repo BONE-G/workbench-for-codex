@@ -1,6 +1,6 @@
 # Workbench for Codex privacy notice
 
-Version 0.6.8 · 2026-12-21 · Maintained by [BONE-G](https://github.com/BONE-G)
+Version 0.6.9 · 2026-12-21 · Maintained by [BONE-G](https://github.com/BONE-G)
 
 ## Where data goes
 
@@ -11,6 +11,7 @@ The plugin connects to a locally installed Codex process in a trusted project af
 - When you open the workbench, it can check sign-in status, list models and resume the last conversation for the project. Codex handles authentication and conversation history.
 - Chat, review and editing requests can include prompts, paths, editor selections, unsaved text, images, audio, skill references and file contents. Depending on permissions, the agent may read more files, execute commands, change files and use network services. Check the selected access mode before starting a task.
 - Commit message generation passes the selected file names, a diff excerpt and the chosen prompt to Codex.
+- When you submit answers to an asynchronous question, the plugin sends the question IDs, question text and your answers to Codex. Selecting an option alone sends nothing.
 - Next message suggestions use local rules by default and make no additional model requests. If you select **Use current model**, the plugin may send one additional request after a completed turn. It uses up to 800 characters of the latest sent message and 1,800 of the final reply in a temporary read-only thread. It does not append the unsent draft or attachments. Provider charges and retention terms may apply. Suggestions stay out of your conversation until you accept and send them. You can disable suggestions in **Settings → Tools → Codex Workbench**.
 - Inline completion is disabled by default and requires a separate opt-in. When enabled in an authorized project, it can send a file name and code around the caret as you edit, up to 4,500 characters before and 1,600 after the caret.
 
@@ -27,6 +28,8 @@ To stop new requests, stop any running work and revoke project data permission f
 For general questions, use [the project issue tracker](https://github.com/BONE-G/workbench-for-codex/issues). Issues are public. Never post private code, credentials, logs containing personal data or private screenshots there. For sensitive inquiries, use the private contact address on the publisher's Marketplace profile when available.
 
 ## 中文说明
+
+回答 Codex 的异步问题时，点击提交按钮后才会发送问题编号、题目和答案。选择选项本身不会发送消息。
 
 自动查找 CLI 时，插件检查本机安装路径、桌面应用以及当前和旧版同款 IDE 的代理缓存。在 Windows 上，插件可能通过系统自带的 PowerShell 查询已注册的 OpenAI.Codex 应用安装位置。查找过程不会下载或安装软件。
 
