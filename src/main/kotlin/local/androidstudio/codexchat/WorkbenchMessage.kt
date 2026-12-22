@@ -43,7 +43,6 @@ import org.jsoup.safety.Safelist
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
-import java.awt.FlowLayout
 import java.awt.datatransfer.StringSelection
 import java.awt.event.MouseEvent
 import java.io.StringReader
@@ -52,7 +51,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Executors
 import javax.swing.JEditorPane
-import javax.swing.JButton
 import javax.swing.JPanel
 import javax.swing.UIManager
 import javax.swing.event.HyperlinkEvent
@@ -92,7 +90,6 @@ internal class MessageCard(
     private val project: Project,
     private val scope: CoroutineScope,
     private val layoutChanged: () -> Unit,
-    private val applySnippet: (String) -> Unit,
 ) : JPanel(BorderLayout()) {
     private val isUser = first.kind == "user"
     private val heading = JBLabel().apply {
@@ -114,7 +111,6 @@ internal class MessageCard(
     private val copyAction = chatButton(icon = AllIcons.Actions.Copy, hint = ui("复制内容")).apply {
         addActionListener { copyWorkbenchText(state?.text.orEmpty()) }
     }
-    private val snippetActions = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false }
     private val attachments = if (isUser) TranscriptAttachments(project) else null
     private val body = if (isUser) ChatSurface(chatSelection, outlined = false).apply {
         layout = BorderLayout()
@@ -133,7 +129,7 @@ internal class MessageCard(
             add(copyAction, BorderLayout.EAST)
         }, BorderLayout.NORTH)
         body.add(plain, BorderLayout.CENTER)
-        body.add(attachments ?: snippetActions, BorderLayout.SOUTH)
+        if (attachments != null) body.add(attachments, BorderLayout.SOUTH)
         add(body, BorderLayout.CENTER)
         update(first)
     }
@@ -154,14 +150,11 @@ internal class MessageCard(
         if (languageChanged) {
             copyAction.toolTipText = ui("复制内容")
             copyAction.accessibleContext.accessibleName = copyAction.toolTipText
-            for (button in snippetActions.components.filterIsInstance<JButton>()) button.text = ui("应用首个代码块…")
         }
         attachments?.update(entry.attachments, languageChanged)
         if (previous?.text == entry.text && previous.done == entry.done && previous.kind == entry.kind) return true
 
         markdownJob?.cancel()
-        snippetActions.removeAll()
-        snippetActions.isVisible = false
         val oldText = previous?.text.orEmpty()
         if (oldText != entry.text) {
             if (oldText.isNotEmpty() && entry.text.startsWith(oldText)) plain.append(entry.text.substring(oldText.length))
@@ -182,7 +175,7 @@ internal class MessageCard(
                     isEditable = false
                     isOpaque = false
                     border = JBUI.Borders.empty(0, 1)
-                    document = rendered.document
+                    document = rendered
                     addHyperlinkListener { event ->
                         if (event.eventType != HyperlinkEvent.EventType.ACTIVATED) return@addHyperlinkListener
                         val href = event.description ?: return@addHyperlinkListener
@@ -194,10 +187,6 @@ internal class MessageCard(
                     }
                 }
                 showText(html, true)
-                if (entry.kind == "answer") rendered.snippet?.let { snippet ->
-                    snippetActions.add(chatButton(ui("应用首个代码块…")).apply { addActionListener { applySnippet(snippet) } })
-                    snippetActions.isVisible = true
-                }
                 layoutChanged()
             }
         }
@@ -242,8 +231,6 @@ internal class MessageCard(
     override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
 }
 
-internal data class RenderedMarkdown(val document: HTMLDocument, val snippet: String?)
-private val codeBlock = Regex("(?s)```[^\\r\\n]*\\r?\\n(.*?)```")
 private val windowsLink = Regex("^[a-zA-Z]:/")
 
 // 尖括号里的本地路径或网址可能被识别为 AUTOLINK，默认生成的 href 为空。
@@ -286,7 +273,7 @@ internal fun projectFileLink(root: String, href: String): ProjectFileLink? = run
     ProjectFileLink(actual, line, column)
 }.getOrNull()
 
-private fun renderMarkdown(text: String, projectRoot: String?, cancellationToken: CancellationToken): RenderedMarkdown? = runCatching {
+private fun renderMarkdown(text: String, projectRoot: String?, cancellationToken: CancellationToken): HTMLDocument? = runCatching {
     val flavour = WorkbenchFlavour()
     val tree = MarkdownParser(flavour, cancellationToken = cancellationToken).buildMarkdownTreeFromString(text)
     val html = Jsoup.parseBodyFragment(HtmlGenerator(text, tree, flavour).generateHtml())
@@ -341,7 +328,7 @@ private fun renderMarkdown(text: String, projectRoot: String?, cancellationToken
         code { font-size: 100%; font-family: 'JetBrains Mono', Consolas, Monospaced; }
     """.trimIndent())
     StringReader("<html><body>$cleaned</body></html>").use { kit.read(it, document, 0) }
-    RenderedMarkdown(document, codeBlock.find(text)?.groupValues?.get(1))
+    document
 }.getOrElse {
     if (it is CancellationException || it is Error) throw it
     null

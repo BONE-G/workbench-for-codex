@@ -500,11 +500,18 @@ private suspend fun checkHistoryMarkdown(workspace: Path) {
         2. [结果](<D:/Example/detail.png>)
 
         ![远程图片](https://example.invalid/image.png)
-    """.trimIndent() + "\n\n```kotlin\nval ok = true\n```"
+
+        ```kotlin
+        val ok = true
+        ```
+
+        ```kotlin
+        println(ok)
+        ```
+    """.trimIndent()
     val renderer = WorkbenchMarkdown()
     try {
-        val rendered = checkNotNull(withTimeout(10000) { renderer.render(source) })
-        val doc = rendered.document
+        val doc = checkNotNull(withTimeout(10000) { renderer.render(source) })
         val text = doc.getText(0, doc.length)
         check("横竖屏切换" in text && "**" !in text && "[测试记录]" !in text && "detail.png" !in text) { text }
         val out = StringWriter()
@@ -517,7 +524,7 @@ private suspend fun checkHistoryMarkdown(workspace: Path) {
         check(projectFileLink(workspace.toString(), href) == ProjectFileLink(report.toRealPath(), null, 1)) { href }
         links.next()
         check(links.isValid && links.attributes.getAttribute(HTML.Attribute.HREF).toString().endsWith("/D:/Example/detail.png")) { html }
-        check(rendered.snippet?.trim() == "val ok = true")
+        check("val ok = true" in text && "println(ok)" in text && "<pre" in html) { html }
         val outside = Files.writeString(workspace.parent.resolve("outside.txt"), "outside")
         check(projectFileLink(workspace.toString(), outside.toUri().toString()) == null)
         check(projectFileLink(workspace.toString(), outside.toUri().toString() + ":10") == null)
@@ -552,8 +559,7 @@ private suspend fun checkOutputLinks(workspace: Path) {
     """.trimIndent()
     val renderer = WorkbenchMarkdown()
     try {
-        val rendered = checkNotNull(renderer.render(source, root))
-        val hrefs = clickMessageLinks(rendered.document)
+        val hrefs = clickMessageLinks(checkNotNull(renderer.render(source, root)))
         check(hrefs.map { projectFileLink(root, it)?.path } == listOf(
             image, image, archive, directory, image, image, null, null, null,
         )) { hrefs }
@@ -565,7 +571,7 @@ private suspend fun checkOutputLinks(workspace: Path) {
 
                 [源码](Foo.kt:12) [行号](src/Foo.kt#L3C5)
             """.trimIndent()
-            val document = checkNotNull(renderer.render(links, base)).document
+            val document = checkNotNull(renderer.render(links, base))
             val urls = clickMessageLinks(document).map { java.net.URI(it) }
             check(urls.all { it.scheme == "file" && it.rawAuthority == null })
             check(urls.map { it.path } == listOf("$absolute/src/Foo.kt:7:4", "$absolute/outputs/test.zip",
@@ -613,7 +619,7 @@ private suspend fun checkCodeLinks(workspace: Path) {
     """.trimIndent()
     val renderer = WorkbenchMarkdown()
     val document = try {
-        checkNotNull(renderer.render(source)).document
+        checkNotNull(renderer.render(source))
     } finally {
         renderer.dispose()
     }
@@ -674,12 +680,11 @@ private suspend fun checkWorkbenchLayout(scope: CoroutineScope) {
         | 圆形 | $longName |
     """.trimIndent()
     val renderer = WorkbenchMarkdown()
-    val rendered = try {
+    val document = try {
         checkNotNull(withTimeout(10000) { renderer.render(source) })
     } finally {
         renderer.dispose()
     }
-    check(rendered.snippet?.trim() == code)
     SwingUtilities.invokeAndWait {
         val settings = TestSettings()
         val system = WorkbenchFontSettings.read(settings)
@@ -696,7 +701,6 @@ private suspend fun checkWorkbenchLayout(scope: CoroutineScope) {
         panel.restore(system)
         check(panel.snapshot() == system)
 
-        val document = rendered.document
         val original = document.getText(0, document.length)
         check(code in original && longName in original)
         val pane = JEditorPane().apply {
@@ -704,8 +708,13 @@ private suspend fun checkWorkbenchLayout(scope: CoroutineScope) {
             putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
             useWorkbenchFont()
             isEditable = false
-            this.document = rendered.document
+            this.document = document
         }
+        val codeStart = original.indexOf(code)
+        pane.select(codeStart, codeStart + code.length)
+        val clipboard = Clipboard("code")
+        pane.transferHandler.exportToClipboard(pane, clipboard, TransferHandler.COPY)
+        check(clipboard.getData(DataFlavor.stringFlavor) == code)
         val draft = JTextArea("保留草稿").apply {
             useWorkbenchFont()
             select(2, 4)
@@ -843,7 +852,7 @@ private suspend fun checkWorkbenchLayout(scope: CoroutineScope) {
         val type = Project::class.java
         val project = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ -> error(method.name) } as Project
         val transcript = Transcript()
-        val card = MessageCard(ChatEntry("user", "user", WorkbenchText("你"), longName.repeat(3)), project, scope, {}, {})
+        val card = MessageCard(ChatEntry("user", "user", WorkbenchText("你"), longName.repeat(3)), project, scope) {}
         transcript.add(card)
         val viewport = javax.swing.JViewport().apply { view = transcript }
         val heights = listOf(620, 280, 620).map { width ->
@@ -856,7 +865,7 @@ private suspend fun checkWorkbenchLayout(scope: CoroutineScope) {
         }
         check(heights[1] > heights[0] && heights[0] == heights[2]) { heights }
     }
-    println("Workbench font settings, selection, reflow, Markdown code, tables and mixed-script text passed")
+    println("Workbench font settings, selection, reflow, Markdown code copying, tables and mixed-script text passed")
 }
 
 private fun checkPrivacy(staging: Path, workspace: Path) {
@@ -1300,7 +1309,7 @@ private fun checkSteerMessages(project: Project, scope: CoroutineScope) {
         show.invoke(session, draft, false)
         val pending = session.entries.last()
         check(!pending.done && pending.text == draft.prompt && pending.attachments == files)
-        val widget = MessageCard(pending, project, scope, {}, {})
+        val widget = MessageCard(pending, project, scope) {}
         fun showsPrompt(container: java.awt.Container): Boolean = container.components.any {
             it.isVisible && (it is JTextArea && it.text == draft.prompt || it is java.awt.Container && showsPrompt(it))
         }

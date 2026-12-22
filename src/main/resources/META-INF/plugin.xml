@@ -1,7 +1,7 @@
 <idea-plugin require-restart="true" url="https://github.com/BONE-G/workbench-for-codex">
   <id>local.androidstudio.codexchat</id>
   <name>Workbench for Codex</name>
-  <version>0.7.0</version>
+  <version>0.7.1</version>
   <vendor>BONE-G</vendor>
   <resource-bundle>messages.CodexWorkbenchBundle</resource-bundle>
   <idea-version since-build="242" until-build="263.*"/>
@@ -21,6 +21,7 @@
   ]]></description>
   <change-notes><![CDATA[
     <ul>
+      <li>New and past replies no longer show a button to insert the first code block into the editor. Use the copy icon for the full reply or select just the code you need.</li>
       <li>Press Enter in an answer field to submit a completed question card. Unfinished input method text stays in the field.</li>
       <li>See messages and attachments immediately when steering a running turn, even during context compaction. Delivery confirmations update the same message in place.</li>
       <li>Answer Codex questions in the transcript. Select a highlighted option or type your own answer, then send it directly to the current turn without replacing your draft.</li>

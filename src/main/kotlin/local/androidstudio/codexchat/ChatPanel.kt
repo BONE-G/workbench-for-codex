@@ -11,8 +11,6 @@ import com.intellij.openapi.actionSystem.CommonShortcuts
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.command.WriteCommandAction
-import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
@@ -1414,7 +1412,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                 when (entry.kind) {
                     "changes" -> ChangedFilesCard(project, scope, session::reversePatch, session::reverseFile)
                     "tool" -> ToolOutputCard()
-                    else -> MessageCard(entry, project, scope, ::refreshTranscript, ::showSnippet)
+                    else -> MessageCard(entry, project, scope, ::refreshTranscript)
                 }
             }
             val updated = when (widget) {
@@ -1519,21 +1517,6 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         }
         draft.attachments.forEach(::addAttachment)
         composer.requestFocusInWindow()
-    }
-
-    private fun showSnippet(text: String) {
-        val editor = FileEditorManager.getInstance(project).selectedTextEditor
-        if (editor == null) {
-            copyWorkbenchText(text)
-            status.text = ui("未打开编辑器，代码已复制")
-            return
-        }
-        if (Messages.showYesNoDialog(project, ui("将此代码块应用到当前编辑器的选区或光标位置？"),
-                ui("应用代码块"), ui("应用"), ui("取消"), Messages.getQuestionIcon()) != Messages.YES) return
-        val caret = editor.caretModel.primaryCaret
-        val start = if (caret.hasSelection()) caret.selectionStart else caret.offset
-        val end = if (caret.hasSelection()) caret.selectionEnd else caret.offset
-        WriteCommandAction.runWriteCommandAction(project) { editor.document.replaceString(start, end, text) }
     }
 
     private fun menu(anchor: JComponent, vararg items: Pair<String, () -> Unit>) {

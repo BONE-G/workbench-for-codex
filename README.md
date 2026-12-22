@@ -4,7 +4,7 @@ An independent, open-source tool window for running Codex in IntelliJ IDEA, WebS
 
 The plugin uses a local Codex CLI with app-server support. A standalone [Codex CLI](https://github.com/openai/codex) installation (`npm install -g @openai/codex`) works across IDE upgrades. On Windows and macOS the plugin can also use a compatible CLI from the desktop app or the IDE's Codex agent cache. Sign in to your provider, which may charge for model usage. The plugin asks for project permission before connecting. Inline completion is off by default. Read the [privacy notice](PRIVACY.md) before sharing code.
 
-To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.7.0 release build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
+To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.7.1 release build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
 
 ## Codex 工作台
 
@@ -13,7 +13,7 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 ## 安装
 
 1. 在 IDE 中打开 **Settings → Plugins**。
-2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.7.0.zip**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.7.1.zip**。
 3. 重启 IDE，打开右侧 **Codex 工作台**。
 
 工作台按项目记住窗口的打开状态。关闭项目或退出 IDE 时，保持工作台打开，下次进入该项目就会自动显示并按原有授权恢复最近的对话。手动收起工作台后，下次保持收起。窗口的位置、大小和停靠方式仍由 Studio 管理。
@@ -32,7 +32,7 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 
 打开 **Settings → Tools → Codex 工作台 → 工作台字体**。默认选择 **跟随系统设置**，沿用当前 IDE 的界面字体。选择 **自定义** 可预览字体和字号（10–32，初始值 16）。点击 **应用** 后，已打开的工作台会立即更新，编辑器和其他插件的字体保持原样。切回跟随模式后仍保留上次的自定义选择。
 
-聊天正文、代码块、长路径和表格内容随窗口宽度换行。复制消息或应用代码块时保留原文。
+聊天正文、代码块、长路径和表格内容随窗口宽度换行。点击回复右上角的复制按钮可复制整条消息的原文，也可以选中需要的代码单独复制。
 
 ## 回答 Codex 的问题
 
@@ -83,7 +83,7 @@ Codex 在对话中提问时，点击选项行或填写自己的答案。答完�
 - `/plan` 切换计划模式，`/review` 审阅未提交的 Git 改动，`/compact` 压缩上下文，`/skills` 加入技能，`/mcp` 显示 MCP 连接。
 - 每轮改动以可折叠的卡片留在消息流中。点击文件名查看当前工作区差异，点击 **恢复…** 可在本轮补丁可用时对照修改前后并选择差异块。新建和重命名等结构性变更按整个文件恢复。Git 会先校验所选补丁。
 - 已删除或随后被清理的文件标为 **已移除**。点击文件名查看该文件的历史补丁。涉及已移除文件的恢复按钮和 **还原本轮…** 会禁用，其他文件仍可单独恢复。
-- 代码块可复制或应用到编辑器光标和当前选区。提交说明可以从版本控制菜单发起。
+- 提交说明可以从版本控制菜单发起。
 - 行内代码补全可在插件设置中开启。停下输入后，Codex 读取光标附近的代码并显示灰色建议，按 Tab 接受。工作台运行任务时暂停后台补全。
 - 第一次在项目中使用 Codex 时会说明数据发送范围。聊天菜单里的 **项目数据授权** 可撤回授权，**清理旧的本地截图** 可删除本次 IDE 启动前保存的剪贴板截图。清理后相关历史预览可能失效。
 - 插件对直接发送的上下文和提交信息生成使用常见凭据规则。该检查不能替代代理的沙箱与工具权限，也不能识别所有秘密格式。行内补全另行授权，项目还必须处于受信任状态。
