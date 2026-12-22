@@ -241,6 +241,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         private set
 
     private var visibleStart: Submission? = null
+    private val awaitingEcho = linkedMapOf<String, JsonArray>()
     private val confirmedInputKeys = mutableMapOf<String, String>()
     val entries: List<ChatEntry>
         get() = messages.values.toList().let { visible ->
@@ -359,10 +360,11 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         if (steer && canSteer) {
             val current = turnId
             if (current == null) {
+                showSubmission(draft)
                 pendingSteers.addLast(draft)
                 setStatus(localizedText("等待 Codex 开始本轮"))
             } else {
-                insert(draft, current)
+                insertAll(listOf(draft), current)
             }
             return
         }
@@ -406,6 +408,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         failedDraft = null
         if (draft != null) {
             val key = "local:${draft.id}"
+            awaitingEcho.remove(key)
             if (key !in confirmedInputKeys.values) messages.remove(key)
         }
         changed()
@@ -423,11 +426,28 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         startTurn(outgoing.removeFirst())
     }
 
+    // 上下文压缩期间，turn/steer 可以先返回，稍后才收到 userMessage。先用本地编号显示原文和附件。
+    private fun showSubmission(draft: Submission, answer: Boolean = false): String {
+        val key = "local:${draft.id}"
+        val heading = if (answer) localizedText("你的回答") else localizedText("你")
+        awaitingEcho[key] = draft.input
+        putEntry(ChatEntry(key, "user", heading, draft.prompt, done = false, attachments = draft.attachments))
+        return key
+    }
+
+    private fun confirmSubmission(draft: Submission, inserted: Boolean) {
+        val key = "local:${draft.id}"
+        val entry = messages[key] ?: return
+        if (entry.done) return
+        val heading = if (inserted) localizedText("你 · 已加入当前轮") else entry.heading
+        messages[key] = entry.copy(heading = heading, done = true)
+        changed()
+    }
+
     private fun startTurn(draft: Submission) {
         clearQuestions()
         visibleStart = draft
-        val localId = "local:${draft.id}"
-        putEntry(ChatEntry(localId, "user", localizedText("你"), draft.prompt, done = false, attachments = draft.attachments))
+        val localId = showSubmission(draft)
         starting = true
         submittedModel = draft.options.model
         stopping = false
@@ -501,10 +521,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
     private fun notifyTurnStarted() {
         val active = turnId ?: return
         clearQuestions(exceptTurn = active)
-        visibleStart?.let { draft ->
-            val key = "local:${draft.id}"
-            messages[key]?.takeUnless { it.done }?.let { messages[key] = it.copy(done = true) }
-        }
+        visibleStart?.let { confirmSubmission(it, inserted = false) }
         if (turnStartedNanos == 0L) turnStartedNanos = System.nanoTime()
         if (stopping) {
             interrupt(active)
@@ -529,8 +546,6 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         }
         changed()
     }
-
-    private fun insert(draft: Submission, activeTurn: String) = insertAll(listOf(draft), activeTurn)
 
     fun answerQuestion(request: QuestionRequest, answers: List<String>, options: TurnOptions, inTurn: Boolean) {
         val entry = messages[request.itemId] ?: return
@@ -563,6 +578,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
     private fun insertAll(drafts: List<Submission>, activeTurn: String, queuedId: String? = null,
         question: QuestionRequest? = null) {
         val id = threadId ?: return
+        for (draft in drafts) showSubmission(draft, answer = question != null)
         if (turnId == activeTurn) setStatus(localizedText("正在插入本轮"))
         scope.launch(Dispatchers.EDT) {
             var sent = 0
@@ -576,6 +592,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
                         rpc.request("turn/steer", json("threadId" to id, "expectedTurnId" to activeTurn,
                             "clientUserMessageId" to draft.id, "input" to draft.input))
                         sent++
+                        confirmSubmission(draft, inserted = question == null)
                     }
                 }
                 if (queuedId != null) removeQueued(queuedId)
@@ -583,17 +600,28 @@ internal class ChatSession(private val project: Project, private val scope: Coro
                     val entry = messages[question.itemId]
                     if (entry?.question?.sending == true) {
                         messages[entry.id] = entry.copy(question = null)
-                        val draft = drafts.single()
-                        putEntry(ChatEntry("local:${draft.id}", "user", localizedText("你的回答"), draft.prompt))
                         changed()
                     }
                 }
                 if (turnId == activeTurn) setStatus(localizedText("消息已加入当前轮"))
             } catch (error: Exception) {
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
+                if (threadId != id || sent >= drafts.size) return@launch
+                val failed = drafts[sent]
+                val key = "local:${failed.id}"
+                // 若回显先于 RPC 错误到达，已收到的消息不能再进入重发列表。
+                val unsent = drafts.drop(sent + 1)
+                if (unsent.isNotEmpty()) returnToQueue(unsent)
+                if (key in confirmedInputKeys.values) {
+                    if (queuedId != null) removeQueued(queuedId)
+                    if (turnId == activeTurn) setStatus(localizedText("消息已加入当前轮"))
+                    return@launch
+                }
+                if (question != null || queuedId != null || !requested || error is CodexRpcException) awaitingEcho.remove(key)
+                if (question != null || queuedId != null) messages.remove(key)
                 if (question != null) {
                     val entry = messages[question.itemId]
-                    if (threadId == id && entry?.question?.sending == true) {
+                    if (entry?.question?.sending == true) {
                         messages[entry.id] = entry.copy(question = question)
                         setStatus(localizedText("插入未确认。 {0}", errorText(error)), failed = true)
                     }
@@ -602,15 +630,9 @@ internal class ChatSession(private val project: Project, private val scope: Coro
                     if (requested && error !is CodexRpcException) holdQueue = true
                     setStatus(localizedText("插入未确认，消息仍在队列中。 {0}", errorText(error)), failed = true)
                 } else {
-                    if (sent < drafts.size) {
-                        failedDraft?.let { outgoing.addFirst(it); holdQueue = true }
-                        failedDraft = drafts[sent]
-                        val unsent = drafts.drop(sent + 1)
-                        if (unsent.isNotEmpty()) {
-                            outgoing.addAll(0, unsent)
-                            holdQueue = true
-                        }
-                    }
+                    failedDraft?.let { returnToQueue(listOf(it)) }
+                    failedDraft = failed
+                    markUnconfirmed(key, "发送未确认")
                     setStatus(localizedText("插入未确认。 {0}", errorText(error)), failed = true)
                 }
             } finally {
@@ -1162,6 +1184,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
 
     private fun finishActiveTurn(id: String?, outcome: TurnOutcome, message: WorkbenchText) {
         if (outcome != TurnOutcome.COMPLETED) clearQuestions()
+        awaitingEcho.clear()
         val hadChanges = turnEdits.isNotEmpty() || turnDiff != null
         retainTurnChanges(id, outcome, turnEdits.values.flatten(), turnDiff)
         turnEdits.clear()
@@ -1185,10 +1208,19 @@ internal class ChatSession(private val project: Project, private val scope: Coro
 
     private fun preserveUnsentSteers() {
         if (pendingSteers.isNotEmpty()) {
-            outgoing.addAll(0, pendingSteers)
+            returnToQueue(pendingSteers)
             pendingSteers.clear()
-            holdQueue = true
         }
+    }
+
+    private fun returnToQueue(drafts: Collection<Submission>) {
+        for (draft in drafts) {
+            val key = "local:${draft.id}"
+            awaitingEcho.remove(key)
+            messages.remove(key)
+        }
+        outgoing.addAll(0, drafts)
+        holdQueue = true
     }
 
     private fun delta(data: JsonObject, kind: String, fallbackTitle: WorkbenchText) {
@@ -1203,16 +1235,18 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         if (serverId.isBlank()) return
         val id = if (item.str("type") == "userMessage") {
             val clientId = item.str("clientId")
-            val optimisticKey = when {
+            // 同一条消息可能多次回传。旧 CLI 缺少 clientId 时，按提交顺序只匹配尚未回显的输入。
+            val optimisticKey = confirmedInputKeys[serverId] ?: when {
+                serverId in messages -> null
                 clientId.isNotBlank() -> "local:$clientId".takeIf { it in messages }
-                else -> visibleStart?.takeIf { it.input == item.arr("content") }
-                    ?.let { "local:${it.id}" }?.takeIf { it in messages && it !in confirmedInputKeys.values }
+                else -> awaitingEcho.entries.firstOrNull { (_, input) -> input == item.arr("content") }?.key
             }
             if (optimisticKey != null) {
+                awaitingEcho.remove(optimisticKey)
                 confirmedInputKeys[serverId] = optimisticKey
                 if (failedDraft?.let { "local:${it.id}" } == optimisticKey) failedDraft = null
             }
-            confirmedInputKeys[serverId] ?: serverId
+            optimisticKey ?: serverId
         } else serverId
         val previous = messages[id]?.text.orEmpty()
         val entry = when (item.str("type")) {
@@ -1226,7 +1260,8 @@ internal class ChatSession(private val project: Project, private val scope: Coro
                 val text = reply?.text ?: rawText
                 if (threadTitle.isBlank()) threadTitle = text.lineSequence().firstOrNull().orEmpty().take(60)
                 val heading = if (reply != null) localizedText("你的回答") else localizedText("你")
-                ChatEntry(id, "user", heading, text, attachments = attachments)
+                val local = messages[id]?.takeIf { id.startsWith("local:") }
+                ChatEntry(id, "user", heading, local?.text ?: text, attachments = local?.attachments ?: attachments)
             }
             "agentMessage" -> {
                 // turn/completed 可能重放同一条问题，不能重置选择或重新启用已回答的问题。
@@ -1294,8 +1329,9 @@ internal class ChatSession(private val project: Project, private val scope: Coro
     private fun putEntry(entry: ChatEntry) {
         messages[entry.id] = entry
         while (messages.size > 240) {
-            val removed = messages.values.firstOrNull { it.question == null }?.id ?: messages.keys.first()
+            val removed = messages.values.firstOrNull { it.question == null && it.id !in awaitingEcho }?.id ?: messages.keys.first()
             messages.remove(removed)
+            awaitingEcho.remove(removed)
             confirmedInputKeys.values.remove(removed)
             if (removed in reviewDiffs) reviewDiffs = reviewDiffs - removed
         }
@@ -1304,6 +1340,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
     private fun resetView() {
         historyIssue = null
         visibleStart = null
+        awaitingEcho.clear()
         confirmedInputKeys.clear()
         messages.clear()
         approvals.clear()

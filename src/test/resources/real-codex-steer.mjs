@@ -170,6 +170,11 @@ stream_max_retries = 0
   assert.deepEqual(answers.map(item => JSON.parse(item.questionItemId)),
     [["request_user_input_async", "call_choices", 0], ["request_user_input_async", "call_choices", 1]]);
   assert.equal(answers[1].answer, '用引号 " 和 <标签> 测试。');
+  const insertId = "7e4c591a-102c-4c75-8ff4-30b1310b63e4";
+  const insertText = "Synthetic message sent while the first response is pending.";
+  const inserted = await rpc("turn/steer", {threadId: thread.id, expectedTurnId: turn.id,
+    clientUserMessageId: insertId, input: [{type: "text", text: insertText, text_elements: []}]});
+  assert.equal(inserted.turnId, turn.id);
   const steering = await rpc("turn/steer", {threadId: thread.id, expectedTurnId: turn.id,
     input: [{type: "text", text: reply}, {type: "localAudio", path: audio}]});
   assert.equal(steering.turnId, turn.id);
@@ -180,9 +185,14 @@ stream_max_retries = 0
   const completed = await waitFor(() => events.find((event) => event.method === "turn/completed" &&
     event.params.turn.id === turn.id), "same turn completed");
   assert.equal(completed.params.turn.status, "completed");
+  const echoed = events.filter(event => event.method === "item/completed" && event.params.turnId === turn.id &&
+    event.params.item.type === "userMessage" && event.params.item.content.some(input => input.text === insertText));
+  assert.equal(echoed.length, 1, "the original turn emits one copy of the inserted message");
+  assert.equal(echoed[0].params.item.clientId, insertId, "steering keeps the client message ID");
+  assert.ok(requests.some(request => request.includes(insertText)), "inserted message reached the model");
   const turns = events.filter((event) => event.method === "turn/started" && event.params.threadId === thread.id);
   assert.equal(turns.length, 1);
-  console.log("Real Codex app-server steered a live turn and delivered both messages through the local model fixture.");
+  console.log("Real Codex app-server preserved the steering ID and delivered the message and question reply in one turn.");
 
   const reviewThread = (await rpc("thread/start", {cwd: scratch, sandbox: "read-only", approvalPolicy: "never"})).thread;
   holdReviewResponse = true;

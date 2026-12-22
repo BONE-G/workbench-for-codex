@@ -1241,6 +1241,71 @@ private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000)
     println("Ordered stdio events, same-turn steering, invalid turn, scoped approval and interrupt passed")
 }
 
+private fun checkSteerMessages(project: Project, scope: CoroutineScope) {
+    val session = ChatSession(project, scope)
+    // 独立进程没有 IDE 项目信任服务，直接按协议顺序驱动正式会话的消息处理，避免打开真实项目。
+    fun method(name: String) = session.javaClass.declaredMethods.single { it.name == name }.apply { isAccessible = true }
+    val show = method("showSubmission")
+    val confirm = method("confirmSubmission")
+    val read = method("readItem")
+    val settings = TurnOptions(ChatMode.AGENT, AccessMode.WORKSPACE)
+    fun receive(item: JsonObject, done: Boolean = true) = read.invoke(session, item, done, false, "turn-1")
+    fun echo(draft: Submission, serverId: String, legacy: Boolean = false) =
+        json("id" to serverId, "type" to "userMessage", "content" to draft.input).apply {
+            if (!legacy) addProperty("clientId", draft.id)
+        }
+    try {
+        val compact = json("type" to "contextCompaction", "id" to "compact")
+        receive(compact, false)
+        val files = listOf(Attachment("Example.kt", "src/Example.kt"))
+        val draft = Submission("检查这段代码", composeInput("检查这段代码", files), settings, files)
+        show.invoke(session, draft, false)
+        val pending = session.entries.last()
+        check(!pending.done && pending.text == draft.prompt && pending.attachments == files)
+        val widget = MessageCard(pending, project, scope, {}, {})
+        fun showsPrompt(container: java.awt.Container): Boolean = container.components.any {
+            it.isVisible && (it is JTextArea && it.text == draft.prompt || it is java.awt.Container && showsPrompt(it))
+        }
+        check(showsPrompt(widget))
+        confirm.invoke(session, draft, true)
+        val accepted = session.entries.last()
+        check(accepted.id == pending.id && accepted.done && accepted.title == ui("你 · 已加入当前轮"))
+        check(widget.update(accepted) && showsPrompt(widget))
+        receive(compact)
+        receive(json("type" to "agentMessage", "id" to "response", "text" to "继续检查"))
+        repeat(2) { receive(echo(draft, "echo-1")) }
+        val user = session.entries.single { it.kind == "user" }
+        check(user.id == pending.id && user.done && user.attachments == files && user.title == ui("你"))
+        check(session.entries.last().id == "response")
+
+        // 相同文本的两次真实插入要各留一条，重复事件不能占用下一条本地消息。
+        val first = Submission("继续", composeInput("继续", emptyList()), settings)
+        val second = first.copy()
+        show.invoke(session, first, false)
+        show.invoke(session, second, false)
+        repeat(2) { receive(echo(first, "legacy-1", legacy = true)) }
+        confirm.invoke(session, first, true)
+        check(session.entries.takeLast(2).map { it.done } == listOf(true, false))
+        receive(echo(second, "legacy-2", legacy = true))
+        check(session.entries.count { it.text == "继续" && it.done } == 2)
+        val delayed = first.copy()
+        show.invoke(session, delayed, false)
+        session.javaClass.getDeclaredField("failedDraft").apply { isAccessible = true }.set(session, delayed)
+        method("markUnconfirmed").invoke(session, "local:${delayed.id}", "发送未确认")
+        check(session.entries.last().title == ui("发送未确认"))
+        receive(echo(delayed, "late"))
+        check(session.failedDraft == null && session.entries.count { it.text == "继续" } == 3)
+        val unsent = first.copy()
+        show.invoke(session, unsent, false)
+        method("returnToQueue").invoke(session, listOf(unsent))
+        check(session.queuePaused && session.queued.single() === unsent)
+        check(session.entries.none { it.id == "local:${unsent.id}" })
+    } finally {
+        session.dispose()
+    }
+    println("Steering bubbles, delayed compaction, attachments, repeated input, late receipts and unsent queue passed")
+}
+
 private fun checkWorkbenchIdle(scope: CoroutineScope, client: CodexClient) = SwingUtilities.invokeAndWait {
     // 独立测试进程只提供空项目设置，不读取开发者的最近对话和登录状态。
     val settings = TestSettings()
@@ -1252,6 +1317,7 @@ private fun checkWorkbenchIdle(scope: CoroutineScope, client: CodexClient) = Swi
             else -> error(method.name)
         }
     } as Project
+    checkSteerMessages(project, scope)
     val session = ChatSession(project, scope)
     fun field(name: String) = session.javaClass.getDeclaredField(name).apply { isAccessible = true }
     val timer = field("idleTimer").get(session) as Timer

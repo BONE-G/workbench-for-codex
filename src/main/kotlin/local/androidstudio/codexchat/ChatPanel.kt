@@ -1371,6 +1371,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         renderedBusy = session.busy
         val retained = HashSet<String>()
         var layoutChanged = false
+        var showSentMessage = false
         var row = 1 // 空任务入口固定在消息流顶部。
         fun card(key: String, create: () -> JComponent): JComponent {
             retained.add(key)
@@ -1409,6 +1410,7 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                 continue
             }
             val widget = card(entry.id) {
+                if (entry.kind == "user" && entry.id.startsWith("local:")) showSentMessage = true
                 when (entry.kind) {
                     "changes" -> ChangedFilesCard(project, scope, session::reversePatch, session::reverseFile)
                     "tool" -> ToolOutputCard()
@@ -1431,15 +1433,15 @@ internal class ChatPanel(private val project: Project, private val session: Chat
                 layoutChanged = true
             }
         }
-        if (layoutChanged) refreshTranscript()
+        if (layoutChanged) refreshTranscript(showSentMessage)
     }
 
-    private fun refreshTranscript() {
+    private fun refreshTranscript(showSentMessage: Boolean = false) {
         val bar = transcript.verticalScrollBar
-        val nearBottom = !bar.valueIsAdjusting && bar.maximum - bar.value - bar.visibleAmount < JBUI.scale(60)
+        val nearBottom = bar.maximum - bar.value - bar.visibleAmount < JBUI.scale(60)
         cards.revalidate()
         cards.repaint()
-        if (nearBottom && !scrollPosted) {
+        if ((nearBottom || showSentMessage) && !bar.valueIsAdjusting && !scrollPosted) {
             scrollPosted = true
             SwingUtilities.invokeLater {
                 scrollPosted = false
