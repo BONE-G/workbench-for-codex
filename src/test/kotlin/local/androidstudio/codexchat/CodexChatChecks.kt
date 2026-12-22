@@ -23,12 +23,15 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.awt.BorderLayout
+import java.awt.KeyboardFocusManager
 import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.awt.datatransfer.Transferable
 import java.awt.datatransfer.UnsupportedFlavorException
 import java.awt.event.ActionEvent
+import java.awt.event.FocusEvent
+import java.awt.event.InputMethodEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
@@ -37,6 +40,7 @@ import java.io.StringWriter
 import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
+import java.text.AttributedString
 import java.util.Locale
 import java.util.concurrent.Executor
 import javax.imageio.ImageIO
@@ -49,6 +53,7 @@ import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
+import javax.swing.JTextField
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 import javax.swing.Timer
@@ -382,13 +387,43 @@ private fun checkQuestionCard(staging: Path) = SwingUtilities.invokeAndWait {
     check(readQuestionReply("<send_user_message_question_reply>bad</send_user_message_question_reply>") == null)
 
     val replies = mutableListOf<Pair<Boolean, String>>()
+    fun pressEnter(field: JTextField) {
+        val keyboard = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+        keyboard.redispatchEvent(field, FocusEvent(field, FocusEvent.FOCUS_GAINED))
+        val key = KeyEvent(field, KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, KeyEvent.VK_ENTER, '\n')
+        check(SwingUtilities.processKeyBindings(key)) { "Enter was not handled by the answer field" }
+        keyboard.redispatchEvent(field, FocusEvent(field, FocusEvent.FOCUS_LOST))
+    }
+
+    val single = request.copy(questions = listOf(request.questions.last()))
+    val singleCard = QuestionCard(single, true) { question, answers, active ->
+        replies.add(active to question.reply(answers))
+    }
+    val input = singleCard.components.filterIsInstance<ChatSurface>().single().components
+        .filterIsInstance<JPanel>().flatMap { it.components.toList() }.filterIsInstance<JTextField>().single()
+    input.text = "  "
+    pressEnter(input)
+    check(replies.isEmpty())
+    input.text = "已"
+    input.dispatchEvent(InputMethodEvent(input, InputMethodEvent.INPUT_METHOD_TEXT_CHANGED,
+        AttributedString("hao").iterator, 0, null, null))
+    check(input.text == "已hao")
+    pressEnter(input)
+    check(replies.isEmpty())
+    input.dispatchEvent(InputMethodEvent(input, InputMethodEvent.INPUT_METHOD_TEXT_CHANGED,
+        AttributedString("好").iterator, 1, null, null))
+    check(input.text == "已好" && replies.isEmpty())
+    pressEnter(input)
+    check(replies.single() == (true to single.reply(listOf("已好"))))
+    replies.clear()
+
     val card = QuestionCard(request, true) { question, answers, active ->
         replies.add(active to question.reply(answers))
     }
     val surface = card.components.filterIsInstance<ChatSurface>().single()
     val rows = surface.components.filterIsInstance<javax.swing.JRadioButton>()
     val fields = surface.components.filterIsInstance<JPanel>().flatMap { it.components.toList() }
-        .filterIsInstance<javax.swing.JTextField>()
+        .filterIsInstance<JTextField>()
     val send = surface.components.filterIsInstance<JPanel>().flatMap { it.components.toList() }
         .filterIsInstance<JButton>().single()
     check(rows.size == 2 && rows.none { it.isSelected } && !send.isEnabled)
@@ -416,6 +451,8 @@ private fun checkQuestionCard(staging: Path) = SwingUtilities.invokeAndWait {
     rows.first().doClick(0)
     check(rows.first().isSelected && !row.isSelected)
     fields.first().text = "自定义"
+    pressEnter(fields.first())
+    check(replies.isEmpty())
     check(rows.none { it.isSelected })
     row.doClick(0)
     check(row.isSelected && fields.first().text.isBlank())
@@ -437,16 +474,17 @@ private fun checkQuestionCard(staging: Path) = SwingUtilities.invokeAndWait {
     Files.writeString(staging.resolve("question-reply.txt"), payload)
     card.update(request.copy(sending = true), true, true, false)
     send.doClick(0)
+    fields.last().postActionEvent()
     check(!send.isEnabled && replies.size == 1 && !row.isEnabled)
     card.update(request, false, true, false)
     check(send.text == ui("回复并继续") && send.isEnabled && row.isSelected)
-    send.doClick(0)
+    pressEnter(fields.last())
     check(replies.last() == (false to payload))
     card.update(request, false, false, false)
     check(!send.isEnabled && fields.none { it.isEnabled })
     card.update(request, false, true, false)
     check(send.isEnabled && row.isSelected && fields.last().text == note)
-    println("Async questions: full-row click, no default, custom answers, wrap, selection, send and history passed")
+    println("Async questions: option click, custom answers, Enter, IME, incomplete and pending answers, history passed")
 }
 
 private suspend fun checkHistoryMarkdown(workspace: Path) {

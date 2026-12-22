@@ -4,7 +4,7 @@ An independent, open-source tool window for running Codex in IntelliJ IDEA, WebS
 
 The plugin uses a local Codex CLI with app-server support. A standalone [Codex CLI](https://github.com/openai/codex) installation (`npm install -g @openai/codex`) works across IDE upgrades. On Windows and macOS the plugin can also use a compatible CLI from the desktop app or the IDE's Codex agent cache. Sign in to your provider, which may charge for model usage. The plugin asks for project permission before connecting. Inline completion is off by default. Read the [privacy notice](PRIVACY.md) before sharing code.
 
-To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.6.10 release build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
+To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.6.11 release build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
 
 ## Codex 工作台
 
@@ -13,7 +13,7 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 ## 安装
 
 1. 在 IDE 中打开 **Settings → Plugins**。
-2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.6.10.zip**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.6.11.zip**。
 3. 重启 IDE，打开右侧 **Codex 工作台**。
 
 工作台按项目记住窗口的打开状态。关闭项目或退出 IDE 时，保持工作台打开，下次进入该项目就会自动显示并按原有授权恢复最近的对话。手动收起工作台后，下次保持收起。窗口的位置、大小和停靠方式仍由 Studio 管理。
@@ -36,9 +36,9 @@ To build from source, use PowerShell 7 on Windows and point the command under [�
 
 ## 回答 Codex 的问题
 
-Codex 发出带选项的异步问题时，点击任意选项行或填写自己的答案。每题都需主动选择或填写。点击 **发送答案** 后，答案直接插入当前轮，聊天输入框里的草稿和附件会保留。问题被后续消息推到上方时，点击 **查看待答问题** 即可返回。
+Codex 在对话中提问时，点击选项行或填写自己的答案。答完所有问题后，在答案输入框按 **Enter** 或点击 **发送答案**，即可把答案插入当前轮。输入法正在选字时，先确认候选字，再按 **Enter** 发送。聊天输入框里的草稿和附件会保留。问题被后续消息推到上方时，点击 **查看待答问题** 即可返回。
 
-如果本轮已正常结束，可以点击 **回复并继续** 在同一对话开启下一轮。已回答的问题和更早轮次中的列表只供查看。
+如果本轮已正常结束，在答案输入框按 **Enter** 或点击 **回复并继续**，即可在同一对话开启下一轮。已回答的问题和更早轮次中的列表只供查看。
 
 ## 下一条消息预测
 

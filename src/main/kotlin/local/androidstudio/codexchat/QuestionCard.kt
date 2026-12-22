@@ -59,6 +59,12 @@ internal class QuestionCard(first: QuestionRequest, inTurn: Boolean,
             val field = JBTextField().apply {
                 useWorkbenchFont()
                 accessibleContext.accessibleName = title
+                addActionListener {
+                    // 输入法选字时，文档可能还包含未上屏的拼音。
+                    if (send.isEnabled && inputMethodRequests.committedTextLength == document.length) {
+                        send.doClick(0)
+                    }
+                }
             }
             fields.add(field)
             for (option in question.options) {
