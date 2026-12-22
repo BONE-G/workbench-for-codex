@@ -18,7 +18,11 @@ $plugin = Join-Path $staging 'codex-chat-for-studio'
 $lib = Join-Path $plugin 'lib'
 $resources = Join-Path $PSScriptRoot 'src\main\resources'
 [xml]$descriptor = Get-Content -LiteralPath (Join-Path $resources 'META-INF\plugin.xml')
-$archive = Join-Path $outputPath ("codex-workbench-{0}.zip" -f $descriptor.'idea-plugin'.version)
+$version = $descriptor.'idea-plugin'.version
+if ($version -notmatch '^[0-9]+\.[0-9]\.[0-9]$') {
+    throw "版本号 $version 不符合发布规则。修订号和次版本号逢十进一，例如 0.7.9 → 0.8.0，0.9.9 → 1.0.0。"
+}
+$archive = Join-Path $outputPath ("codex-workbench-{0}.zip" -f $version)
 [void][IO.Directory]::CreateDirectory($classes)
 [void][IO.Directory]::CreateDirectory($lib)
 
