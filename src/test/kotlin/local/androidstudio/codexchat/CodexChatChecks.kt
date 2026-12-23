@@ -97,6 +97,7 @@ private fun runChecks(args: Array<String>) = runBlocking {
     checkQuestionCard(staging)
     checkHistoryMarkdown(sandbox)
     checkCodeLinks(sandbox)
+    checkRepeatedLinks(sandbox)
     checkOutputLinks(sandbox)
     checkNextMessage()
     checkWorkbenchLayout(this)
@@ -541,6 +542,67 @@ private suspend fun checkHistoryMarkdown(workspace: Path) {
     println("History Markdown, Chinese lists, code blocks and project-only links passed")
 }
 
+private suspend fun checkRepeatedLinks(workspace: Path) {
+    val root = workspace.toString()
+    val image = Files.writeString(Files.createDirectories(workspace.resolve("charts")).resolve("compare.svg"), "svg")
+    val renderer = WorkbenchMarkdown()
+    try {
+        val reply = """
+            ![对比结果](charts/compare.svg)
+
+            [查看高清对比图](charts/compare.svg)
+
+            | 项目 | 结果 |
+            | --- | --- |
+            | 测试 | 通过 |
+        """.trimIndent()
+        val doc = checkNotNull(renderer.render(reply, root))
+        val text = doc.getText(0, doc.length)
+        val links = clickMessageLinks(doc)
+        check(links.size == 1 && projectFileLink(root, links.single())?.path == image.toRealPath()) { links }
+        check("对比结果" in text && "查看高清对比图" !in text && "通过" in text) { text }
+
+        val caption = """预览 "A" & B（原图）"""
+        val quoted = checkNotNull(renderer.render("![$caption](charts/compare.svg) [原图](charts/compare.svg)", root))
+        check(quoted.getText(0, quoted.length).trim() == caption)
+        check(projectFileLink(root, clickMessageLinks(quoted).single())?.path == image.toRealPath())
+
+        val variants = listOf(
+            "[查看](charts/compare.svg) **![对比结果](./charts/compare.svg)**",
+            "![对比结果](charts/compare.svg)\n[原图](charts/./compare.svg)",
+            "![](charts/compare.svg)  \n[对比结果](<${image.toUri()}>)",
+            "[对比结果](charts/compare.svg)\n\n**[下载](charts/compare.svg)**\n\n[原图](charts/compare.svg)",
+            "[![对比结果](charts/compare.svg)](charts/compare.svg) [查看](charts/compare.svg)",
+        )
+        for (source in variants) {
+            val rendered = checkNotNull(renderer.render(source, root))
+            val label = rendered.getText(0, rendered.length).trim()
+            check(label == "对比结果") { "$source -> $label" }
+            check(clickMessageLinks(rendered).map { projectFileLink(root, it)?.path } == listOf(image.toRealPath()))
+        }
+
+        val distinct = """
+            ![缩略图](charts/compare.svg) [高清图](original/compare.svg)
+
+            [甲](src/Code.kt:7:1) [乙](src/Code.kt:7:2) [丙](src/Code.kt#L9)
+
+            [说明](report.txt) 和 [结论](report.txt)
+
+            | 前 | 后 |
+            | --- | --- |
+            | [左](report.txt) | [右](report.txt) |
+
+            - [第一项](report.txt)
+            - [第二项](report.txt)
+        """.trimIndent()
+        val separate = clickMessageLinks(checkNotNull(renderer.render(distinct, root)))
+        check(separate.size == 11) { separate }
+    } finally {
+        renderer.dispose()
+    }
+    println("Repeated local image and file links, captions and distinct navigation targets passed")
+}
+
 private suspend fun checkOutputLinks(workspace: Path) {
     val root = workspace.toString()
     val directory = Files.createDirectories(workspace.resolve("outputs/图片 1")).toRealPath()
@@ -555,7 +617,7 @@ private suspend fun checkOutputLinks(workspace: Path) {
 
         **[下载 ZIP](<outputs/图片 1/result.ZIP>)**
 
-        [目录](<outputs/图片 1/>) [图片](<${image.toUri()}>) [图](<outputs\图片 1\图.png>)
+        [目录](<outputs/图片 1/>) [图片](<${image.toUri()}>) 和 [图](<outputs\图片 1\图.png>)
 
         [上级](../outside.txt) [编码上级](%2e%2e/outside.txt) [不存在](missing.png)
 
@@ -570,6 +632,9 @@ private suspend fun checkOutputLinks(workspace: Path) {
         check(projectFileLink(root, directory.toUri().toString() + "#L1") == null)
         for (base in listOf("D:/Projects/示例 Project", "/Users/test/示例 Project")) {
             val absolute = if (base.startsWith('/')) base else "/$base"
+            val duplicate = "![对比图](<outputs/图片 1/图.png>)\n\n[原图](<$base/outputs/图片%201/图.png>)"
+            val images = clickMessageLinks(checkNotNull(renderer.render(duplicate, base)))
+            check(images.size == 1 && java.net.URI(images.single()).path == "$absolute/outputs/图片 1/图.png") { images }
             val links = """
                 [文件](<$base/src/Foo.kt:7:4>) [ZIP](outputs/test.zip)
 

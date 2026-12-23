@@ -33,11 +33,14 @@ import org.intellij.markdown.ast.getTextInNode
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.html.GeneratingProvider
 import org.intellij.markdown.html.HtmlGenerator
+import org.intellij.markdown.html.ImageGeneratingProvider
 import org.intellij.markdown.html.InlineLinkGeneratingProvider
 import org.intellij.markdown.parser.LinkMap
 import org.intellij.markdown.parser.MarkdownParser
 import org.intellij.markdown.parser.CancellationToken
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
 import org.jsoup.safety.Cleaner
 import org.jsoup.safety.Safelist
 import java.awt.BorderLayout
@@ -237,6 +240,14 @@ private val windowsLink = Regex("^[a-zA-Z]:/")
 private class WorkbenchFlavour : GFMFlavourDescriptor() {
     override fun createHtmlGeneratingProviders(linkMap: LinkMap, baseURI: URI?): Map<IElementType, GeneratingProvider> {
         val providers = super.createHtmlGeneratingProviders(linkMap, baseURI).toMutableMap()
+        // 旧版 Markdown 会过滤图片说明中的中文和标点。用原始说明构建属性，由 Jsoup 转义。
+        providers[MarkdownElementTypes.IMAGE] = object : ImageGeneratingProvider(linkMap, baseURI) {
+            override fun renderLink(visitor: HtmlGenerator.HtmlGeneratingVisitor, text: String, node: ASTNode, info: RenderInfo) {
+                val caption = info.label.getTextInNode(text).toString().removeSurrounding("[", "]")
+                val image = Element("img").attr("src", info.destination.toString()).attr("alt", caption)
+                visitor.consumeHtml(image.outerHtml())
+            }
+        }
         providers[MarkdownElementTypes.INLINE_LINK] = object : InlineLinkGeneratingProvider(baseURI, true) {
             override fun getRenderInfo(text: String, node: ASTNode): RenderInfo? {
                 val info = super.getRenderInfo(text, node) ?: return null
@@ -273,6 +284,40 @@ internal fun projectFileLink(root: String, href: String): ProjectFileLink? = run
     ProjectFileLink(actual, line, column)
 }.getOrNull()
 
+// 图片在工作台里也是文字链接。只合并紧挨着的同一目标，保留正文、列表项和表格各自的引用。
+private fun mergeAdjacentFileLinks(first: Element, second: Element): Element {
+    fun container(link: Element): Element {
+        var item = link
+        while (true) {
+            val parent = item.parent() ?: return item
+            if (parent.childNodeSize() != 1) return item
+            when (parent.tagName()) {
+                "p", "strong", "em", "b", "i", "span" -> item = parent
+                else -> return item
+            }
+        }
+    }
+    val left = container(first)
+    val right = container(second)
+    var before = right.previousSibling()
+    while (before is TextNode && before.isBlank || before?.nodeName() == "br") before = before.previousSibling()
+    if (before !== left) return second
+
+    // 优先保留图片说明。没有说明时，普通链接比自动提取的文件名更有用。
+    fun priority(link: Element) = when {
+        !link.hasAttr("alt") -> 1
+        link.attr("alt").isBlank() -> 0
+        else -> 2
+    }
+    while (right.previousSibling() !== left) right.previousSibling()!!.remove()
+    if (priority(second) > priority(first)) {
+        left.remove()
+        return second
+    }
+    right.remove()
+    return first
+}
+
 private fun renderMarkdown(text: String, projectRoot: String?, cancellationToken: CancellationToken): HTMLDocument? = runCatching {
     val flavour = WorkbenchFlavour()
     val tree = MarkdownParser(flavour, cancellationToken = cancellationToken).buildMarkdownTreeFromString(text)
@@ -284,6 +329,8 @@ private fun renderMarkdown(text: String, projectRoot: String?, cancellationToken
             URI("file", "", if (windowsLink.containsMatchIn(dir)) "/$dir" else dir, null)
         }
     }
+    var previousLink: Element? = null
+    var previousTarget: URI? = null
     for (link in html.select("a[href], img[src]")) {
         val image = link.tagName() == "img"
         val destination = link.attr(if (image) "src" else "href").replace(" ", "%20")
@@ -313,6 +360,12 @@ private fun renderMarkdown(text: String, projectRoot: String?, cancellationToken
             link.tagName("a")
         }
         link.attr("href", local)
+        // 不读取磁盘，保留完整行列号和片段，避免合并同一源文件的不同跳转位置。
+        val target = runCatching { URI(local).normalize() }.getOrNull() ?: continue
+        previousLink = if (target == previousTarget && previousLink != null) {
+            mergeAdjacentFileLinks(previousLink, link)
+        } else link
+        previousTarget = target
     }
     val safe = Safelist.basic().addProtocols("a", "href", "file")
         .addTags("pre", "code", "h1", "h2", "h3", "table", "thead", "tbody", "tr", "td", "th", "hr")
