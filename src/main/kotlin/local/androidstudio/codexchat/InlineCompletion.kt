@@ -48,7 +48,7 @@ class CodexInlineCompletion : InlineCompletionProvider {
             val editor = request.editor
             val project = editor.project ?: return@flow
             if (!canConnectCodex(project)) return@flow
-            if (project.getServiceIfCreated(ChatSession::class.java)?.foregroundTaskRunning == true) return@flow
+            if (project.getServiceIfCreated(ChatWorkspace::class.java)?.foregroundTaskRunning == true) return@flow
             val context = readAction {
                 val file = request.file.virtualFile ?: return@readAction null
                 if (!file.isInLocalFileSystem || !ProjectFileIndex.getInstance(project).isInContent(file) ||
@@ -92,7 +92,7 @@ internal class InlineCodexSession(private val project: Project, private val scop
             val job = currentCoroutineContext().job
             request.set(job)
             try {
-                if (project.getServiceIfCreated(ChatSession::class.java)?.foregroundTaskRunning == true) ""
+                if (project.getServiceIfCreated(ChatWorkspace::class.java)?.foregroundTaskRunning == true) ""
                 else complete(prompt)
             } finally {
                 request.compareAndSet(job, null)

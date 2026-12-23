@@ -3,11 +3,7 @@ package local.androidstudio.codexchat
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
-import com.intellij.ide.util.PropertiesComponent
-import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.components.Service
-import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -15,16 +11,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.yield
 import java.nio.file.Path
 import java.util.UUID
-import javax.swing.Timer
 
 internal data class Submission(val prompt: String, val input: JsonArray, val options: TurnOptions, val attachments: List<Attachment> = emptyList()) {
     val id: String = UUID.randomUUID().toString()
@@ -60,7 +56,9 @@ internal data class HistoryIssue(val threadId: String, val message: WorkbenchTex
 internal data class ThreadHistory(val response: JsonObject, val readOnly: Boolean)
 private const val HISTORY_TURN_LIMIT = 60
 
-internal suspend fun CodexClient.loadThreadHistory(id: String): ThreadHistory {
+internal suspend fun CodexClient.loadThreadHistory(id: String, cwd: Path? = null): ThreadHistory {
+    // 历史缓存和复制的项目设置可能仍指向旧目录，申请写入权前先核对，不读取正文。
+    check(cwd == null || belongsToProject(id, cwd)) { ui("该任务不属于当前项目") }
     var readOnly = false
     suspend fun fetch(includeTurns: Boolean): JsonObject {
         if (!readOnly) {
@@ -78,6 +76,7 @@ internal suspend fun CodexClient.loadThreadHistory(id: String): ThreadHistory {
     var result = fetch(false)
     val thread = result.obj("thread")
     check(thread.str("id") == id) { ui("返回的任务与所选任务不匹配") }
+    check(cwd == null || projectMatches(cwd, thread)) { ui("该任务不属于当前项目") }
     if (thread.arr("turns").isEmpty) {
         // 可写的活动任务必须用同一次响应还原轮次与运行状态。
         val active = !readOnly && thread.obj("status").str("type") == "active"
@@ -93,6 +92,7 @@ internal suspend fun CodexClient.loadThreadHistory(id: String): ThreadHistory {
         if (turns == null || (readOnly && turns.isEmpty())) {
             result = fetch(true)
             check(result.obj("thread").str("id") == id) { ui("返回的任务与所选任务不匹配") }
+            check(cwd == null || projectMatches(cwd, result.obj("thread"))) { ui("该任务不属于当前项目") }
         } else {
             thread.add("turns", JsonArray().apply { turns.asReversed().forEach(::add) })
         }
@@ -170,20 +170,20 @@ internal class TurnReference {
     }
 }
 
-@Service(Service.Level.PROJECT)
-internal class ChatSession(private val project: Project, private val scope: CoroutineScope) : Disposable {
-    val cwd: Path? get() = project.basePath?.let { Path.of(it).toAbsolutePath().normalize() }
-    private val properties = PropertiesComponent.getInstance(project)
-    private val connectionMutex = Mutex()
+internal class ChatSession(val workspace: ChatWorkspace) {
+    private val project = workspace.project
+    private val scope = CoroutineScope(workspace.scope.coroutineContext + SupervisorJob(workspace.scope.coroutineContext[Job]))
+    val cwd: Path? get() = workspace.cwd
+    private val client: CodexClient? get() = workspace.client
+    private val workbenchVisible: Boolean get() = workspace.visible && workspace.active === this
     private val steerMutex = Mutex()
-    private var client: CodexClient? = null
-    private var clientPath: Path? = null
-    private var workbenchVisible = false
-    private var modelRequest: Job? = null
-    private var prediction: NextMessageRequest? = null
-    private var signingIn = false
-    private val idleTimer = Timer(CODEX_IDLE_TIMEOUT_MS) { releaseIdleClient() }.apply { isRepeats = false }
+    var prediction: NextMessageRequest? = null
+        private set
     private var threadId: String? = null
+    private var loadingId: String? = null
+    val taskId: String? get() = loadingId ?: historyIssue?.threadId ?: threadId
+    var attached = false
+        private set
     private val turn = TurnReference()
     private val turnId: String? get() = turn.activeId
     private var starting = false
@@ -206,8 +206,6 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         private set
     var tierDefault = ""
         private set
-    @Volatile var foregroundTaskRunning = false
-        private set
     private var turnStartedNanos = 0L
     private var receivedWork = false
     private val messages = LinkedHashMap<String, ChatEntry>()
@@ -219,10 +217,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         private set
     private val approvals = LinkedHashMap<String, ServerMessage>()
     var view: ChatPanel? = null
-    private var account = WorkbenchText("")
-    val accounts: String get() = account.toString()
-    var modelCatalog: List<JsonObject> = emptyList()
-        private set
+    val modelCatalog: List<JsonObject> get() = workspace.modelCatalog
     var tokenUsage = ""
         private set
     var plan = ""
@@ -234,7 +229,9 @@ internal class ChatSession(private val project: Project, private val scope: Coro
     var failedDraft: Submission? = null
         private set
     private var threadTitle = ""
-    val title: String get() = threadTitle.ifBlank { ui("新任务") }
+    val title: String get() = threadTitle.ifBlank {
+        visibleStart?.prompt?.take(60)?.substringBefore('\n')?.takeIf { it.isNotBlank() } ?: ui("新任务")
+    }
     private var statusText = localizedText("使用时自动连接 Codex")
     val status: String get() = statusText.toString()
     var composerError: WorkbenchText? = null
@@ -264,56 +261,12 @@ internal class ChatSession(private val project: Project, private val scope: Coro
     val canStop: Boolean get() = running && !stopping
     val queuePaused: Boolean get() = holdQueue
     val connected: Boolean get() = client?.alive == true
-    val needsLogin: Boolean get() = account.value == "Codex 尚未登录"
-    val lastThreadId: String? get() = properties.getValue(RECENT_THREAD)
-
-    fun windowVisibilityChanged(visible: Boolean) {
-        if (visible == workbenchVisible || project.isDisposed) return
-        workbenchVisible = visible
-        if (!visible) view?.composer?.dismissSuggestion()
-        updateIdleTimer()
-        if (!visible || connected || busy || historyIssue?.readOnly == false) return
-        // 只在窗口实际显示时恢复会话。空白工作台在首次操作时再启动进程。
-        val id = threadId ?: lastThreadId ?: return
-        if (canConnectCodex(project)) resume(id, threadTitle)
-    }
-
-    private val hasActiveWork: Boolean
-        get() = busy || stopping || signingIn || approvals.isNotEmpty() || outgoing.isNotEmpty() || pendingSteers.isNotEmpty()
-
+    val hasActiveWork: Boolean
+        get() = busy || stopping || approvals.isNotEmpty() || outgoing.isNotEmpty() || pendingSteers.isNotEmpty() || steerMutex.isLocked
     val preventsUnload: Boolean
         get() = hasActiveWork || failedDraft != null || view?.hasDraft == true
-
-    private val canReleaseClient: Boolean
-        get() = !workbenchVisible && client != null && !hasActiveWork
-
-    private fun updateIdleTimer() {
-        if (!canReleaseClient) {
-            if (idleTimer.isRunning) idleTimer.stop()
-        } else if (!idleTimer.isRunning) idleTimer.start()
-    }
-
-    private fun releaseIdleClient() {
-        if (project.isDisposed || !canReleaseClient) return
-        val rpc = client ?: return
-        if (connectionMutex.isLocked || steerMutex.isLocked || rpc.hasPendingRequests) {
-            idleTimer.restart()
-            return
-        }
-        // 在事件循环收到关闭事件前解绑，保留已显示的消息、草稿和最近会话。
-        client = null
-        clientPath = null
-        account = WorkbenchText("")
-        rpc.close()
-        if (composerError == null && historyIssue == null) setStatus(localizedText("使用时自动连接 Codex"))
-    }
-
-    suspend fun ensureModels(refresh: Boolean = false) {
-        val active = client?.takeIf { it.alive }
-        val rpc = if (active == null || refresh) connect() else active
-        if (active === rpc && (refresh || modelCatalog.isEmpty()) && modelRequest?.isActive != true) requestModels(rpc)
-        modelRequest?.join()
-    }
+    val isBlankTask: Boolean get() = taskId == null && messages.isEmpty() && !preventsUnload
+    val needsAnswer: Boolean get() = approvals.isNotEmpty() || messages.values.any { it.question != null }
 
     fun modelAcceptsAudio(modelId: String): Boolean {
         val model = modelCatalog.firstOrNull {
@@ -327,13 +280,13 @@ internal class ChatSession(private val project: Project, private val scope: Coro
             setStatus(localizedText("使用 Codex 前请确认数据发送权限"))
             return@perform
         }
-        val previousId = lastThreadId
+        val previousId = workspace.lastThreadId
         if (!workbenchVisible || (!connected && threadId == null && previousId == null)) {
             setStatus(localizedText("使用时自动连接 Codex"))
             return@perform
         }
         connect()
-        if (threadId == null && previousId != null && !busy && messages.isEmpty()) {
+        if (workbenchVisible && threadId == null && previousId != null && !busy && messages.isEmpty()) {
             resume(previousId, "")
         }
     }
@@ -714,20 +667,14 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         }
     }
 
-    fun newChat() {
-        if (busy || outgoing.isNotEmpty()) return
+    private fun clearArchivedTask() {
         threadId = null
+        attached = false
         threadTitle = ""
         holdQueue = false
-        properties.unsetValue(RECENT_THREAD)
         resetView()
+        workspace.remember(this)
         setStatus(if (connected) localizedText("准备就绪") else localizedText("使用时自动连接 Codex"))
-    }
-
-    suspend fun history(): List<JsonObject> {
-        val rpc = client?.takeIf { it.alive } ?: connect()
-        return rpc.request("thread/list", json("cwd" to cwdString(), "limit" to 75, "archived" to false))
-            .arr("data").objects()
     }
 
     suspend fun mcpServers(): List<JsonObject> {
@@ -736,13 +683,17 @@ internal class ChatSession(private val project: Project, private val scope: Coro
     }
 
     fun resume(id: String, name: String) {
-        if (busy || outgoing.isNotEmpty() || (id == threadId && historyIssue == null && connected)) return
+        if (busy || outgoing.isNotEmpty() || (id == threadId && historyIssue == null && attached)) return
         if (!confirmCodexData(project)) return
+        loadingId = id
         historyLoading = true
+        if (name.isNotBlank()) threadTitle = name
         setStatus(if (name.isBlank()) localizedText("正在载入任务…") else localizedText("正在载入任务 {0}", name))
         perform(localizedText("载入任务")) {
             try {
-                val history = (client?.takeIf { it.alive } ?: connect()).loadThreadHistory(id)
+                workspace.awaitRelease(id)
+                val rpc = client?.takeIf { it.alive } ?: workspace.connect()
+                val history = rpc.loadThreadHistory(id, cwd ?: error(ui("请打开本地项目")))
                 adoptThread(history.response, true, history.readOnly)
                 if (threadTitle.isBlank()) threadTitle = name.ifBlank { ui("未命名任务") }
                 if (!running) setStatus(if (history.readOnly) localizedText("只读查看") else localizedText("准备就绪"))
@@ -754,6 +705,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
                 historyIssue = HistoryIssue(id, message, readOnly = false, needsCliSetup = error is CodexUnavailable)
                 setStatus(message)
             } finally {
+                loadingId = null
                 historyLoading = false
                 changed(updateControls = true)
             }
@@ -770,6 +722,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
                 val result = connect().request("thread/fork", json("threadId" to id, "excludeTurns" to false))
                 check(result.obj("thread").str("id") != id) { ui("未能创建独立分支") }
                 adoptThread(result, true)
+                workspace.unsubscribe(id)
                 setStatus(localizedText("已建立任务分支"))
             } finally {
                 historyLoading = false
@@ -784,6 +737,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         perform(localizedText("重命名任务")) {
             connect().request("thread/name/set", json("threadId" to id, "name" to name))
             if (threadId == id) threadTitle = name
+            workspace.historyRevision++
             changed()
         }
     }
@@ -793,7 +747,8 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         if (busy || historyIssue != null || outgoing.isNotEmpty()) return
         perform(localizedText("归档任务")) {
             connect().request("thread/archive", json("threadId" to id))
-            if (threadId == id) newChat()
+            workspace.historyRevision++
+            if (threadId == id) clearArchivedTask()
         }
     }
 
@@ -816,18 +771,14 @@ internal class ChatSession(private val project: Project, private val scope: Coro
             if (confirmCodexData(project)) initialize()
             return
         }
-        if (busy) {
-            setStatus(localizedText("请先停止当前任务，再撤回数据授权。"))
+        if (workspace.sessions.any { it.busy }) {
+            setStatus(localizedText("请先停止所有任务，再撤回数据授权。"))
             return
         }
         if (Messages.showYesNoDialog(project,
                 ui("撤回此项目的数据发送授权并断开 Codex？"), ui("Codex 数据与隐私"),
                 ui("撤回授权"), ui("取消"), Messages.getQuestionIcon()) != Messages.YES) return
-        view?.composer?.dismissSuggestion()
-        properties.unsetValue(PROJECT_DATA_CONSENT)
-        project.getServiceIfCreated(InlineCodexSession::class.java)?.cancelSuggestion()
-        val previous = client
-        previous?.close()
+        workspace.revokeAccess()
         setStatus(localizedText("使用 Codex 前请确认数据发送权限"))
     }
 
@@ -944,7 +895,7 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         val url = result.str("authUrl")
         if (url.isBlank()) error(ui("Codex 未提供登录地址"))
         open(url)
-        signingIn = true
+        workspace.signingIn = true
         setStatus(localizedText("请在浏览器中完成 ChatGPT 登录"))
     }
 
@@ -959,88 +910,38 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         }
     }
 
-    private suspend fun connect(): CodexClient = connectionMutex.withLock {
-        check(canConnectCodex(project)) { ui("使用 Codex 前请确认数据发送权限") }
-        val existing = client?.takeIf { it.alive }
-        val projectPath = cwd ?: error(ui("请打开本地项目"))
-        val path = withContext(Dispatchers.IO) { codexLocation().requirePath() }
-        if (existing != null && (running || clientPath == path)) return@withLock existing
-        existing?.close()
-        modelRequest?.cancel()
-        modelCatalog = emptyList()
-        val rpc = CodexClient.open(path, projectPath)
-        client = rpc
-        clientPath = path
-        signingIn = false
-        updateIdleTimer()
-        scope.launch(Dispatchers.EDT) {
-            var sliceStarted = System.nanoTime()
-            for (message in rpc.events) {
-                if (client !== rpc) break
-                handle(rpc, message)
-                // 流式回包积压时给按钮、输入与绘制事件留下处理时间。
-                if (System.nanoTime() - sliceStarted >= 8_000_000L) {
-                    yield()
-                    sliceStarted = System.nanoTime()
-                }
-            }
-            if (client === rpc && !project.isDisposed) {
-                client = null
-                signingIn = false
-                if (running && outgoing.isNotEmpty()) holdQueue = true
-                retainTurnChanges(turnId, TurnOutcome.UNCONFIRMED, turnEdits.values.flatten(), turnDiff)
-                turnEdits.clear()
-                turnDiff = null
-                turn.finish()
-                turnRevision++
-                serverActive = false
-                stopping = false
-                interruptSent = false
-                nonSteerable = false
-                approvals.clear()
-                clearQuestions()
-                preserveUnsentSteers()
-                setStatus(localizedText("Codex 连接已断开"))
-            }
+    private suspend fun connect(): CodexClient {
+        val rpc = workspace.connect()
+        // 空闲回收连接后仅重新绑定正在使用的会话，其他标签保持原有内容。
+        val id = threadId
+        if (!attached && canSendToThread && id != null) {
+            val history = rpc.loadThreadHistory(id, cwd ?: error(ui("请打开本地项目")))
+            adoptThread(history.response, true, history.readOnly)
+            check(!history.readOnly) { ui("其他窗口正在使用此对话，现在只能查看。可重试连接，或在新分支中继续。") }
         }
-        // 切换任务、重试和创建分支各自有目标，重连时不要先申请旧会话的写入权。
-        if (canSendToThread) threadId?.let { id ->
-            val restored = rpc.request("thread/resume", json("threadId" to id, "excludeTurns" to false))
-            adoptThread(restored, true)
-        }
-        if (!running && !historyLoading) setStatus(localizedText("准备就绪"))
-        scope.launch(Dispatchers.EDT) {
-            val state = accountText(rpc)
-            if (client === rpc) {
-                account = state
-                changed()
-            }
-        }
-        requestModels(rpc)
-        return@withLock rpc
+        return rpc
     }
 
-    private fun requestModels(rpc: CodexClient) {
-        modelRequest = scope.launch(Dispatchers.EDT) {
-            val models = runCatching { rpc.request("model/list", json("limit" to 50)).arr("data").objects() }.getOrNull()
-            if (client === rpc && models != null) {
-                modelCatalog = models.filterNot { it.flag("hidden") }
-                commitModelIds = modelCatalog.map { it.str("model").ifBlank { it.str("id") } }
-                    .filter(String::isNotBlank).distinct()
-                changed()
-            }
+    fun disconnected(idle: Boolean) {
+        attached = false
+        if (idle) {
+            if (composerError == null && historyIssue == null) setStatus(localizedText("使用时自动连接 Codex"))
+            return
         }
-    }
-
-    private suspend fun accountText(rpc: CodexClient): WorkbenchText {
-        val result = runCatching { rpc.request("account/read", json("refreshToken" to false), 4_000) }.getOrNull()
-            ?: return localizedText("Codex 账号由 CLI 管理")
-        return when (result.obj("account").str("type")) {
-            "chatgpt" -> localizedText("ChatGPT 已连接")
-            "apiKey" -> localizedText("OpenAI API 已连接")
-            "" -> if (result.flag("requiresOpenaiAuth")) localizedText("Codex 尚未登录") else localizedText("Codex 账号由 CLI 管理")
-            else -> localizedText("Codex 已连接")
-        }
+        if (running && outgoing.isNotEmpty()) holdQueue = true
+        retainTurnChanges(turnId, TurnOutcome.UNCONFIRMED, turnEdits.values.flatten(), turnDiff)
+        turnEdits.clear()
+        turnDiff = null
+        turn.finish()
+        turnRevision++
+        serverActive = false
+        stopping = false
+        interruptSent = false
+        nonSteerable = false
+        approvals.clear()
+        clearQuestions()
+        preserveUnsentSteers()
+        setStatus(localizedText("Codex 连接已断开"))
     }
 
     private fun adoptThread(result: JsonObject, history: Boolean, readOnly: Boolean = false): String {
@@ -1054,12 +955,14 @@ internal class ChatSession(private val project: Project, private val scope: Coro
             failedDraft = unconfirmed
         }
         threadId = id
+        attached = !readOnly
         if (readOnly) historyIssue = HistoryIssue(id, localizedText("其他窗口正在使用此对话，现在只能查看。可重试连接，或在新分支中继续。"), readOnly = true)
         threadTitle = thread.str("name").ifBlank { thread.str("preview").lineSequence().firstOrNull().orEmpty().take(60) }
         modelDefault = result.str("model").ifBlank { thread.str("model") }
         effortDefault = result.str("reasoningEffort").ifBlank { thread.str("reasoningEffort") }
         tierDefault = result.str("serviceTier").ifBlank { thread.str("serviceTier") }
-        properties.setValue(RECENT_THREAD, id)
+        workspace.remember(this)
+        if (!history) workspace.historyRevision++
         if (history) {
             val recent = thread.arr("turns").objects().takeLast(HISTORY_TURN_LIMIT)
             for (record in recent) {
@@ -1096,7 +999,9 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         return id
     }
 
-    private suspend fun handle(rpc: CodexClient, message: ServerMessage) {
+    fun hasApproval(params: JsonObject): Boolean = params.get("requestId")?.toString() in approvals
+
+    suspend fun handle(rpc: CodexClient, message: ServerMessage) {
         val p = message.params
         if (message.id != null) {
             if (historyIssue != null || p.str("threadId") != threadId || !ApprovalResponses.supported(message.method)) {
@@ -1107,21 +1012,6 @@ internal class ChatSession(private val project: Project, private val scope: Coro
             changed()
             return
         }
-        if (message.method in setOf("account/updated", "account/login/completed")) {
-            if (message.method == "account/login/completed") signingIn = false
-            modelRequest?.cancel()
-            requestModels(rpc)
-            scope.launch(Dispatchers.EDT) {
-                val state = accountText(rpc)
-                if (client === rpc) {
-                    account = state
-                    changed()
-                }
-            }
-            return
-        }
-        // 预测与聊天复用连接，临时会话的事件不能改变当前任务状态。
-        if (message.method == "turn/completed") prediction?.receive(p)
         if (historyIssue != null || (p.str("threadId").isNotBlank() && p.str("threadId") != threadId)) return
         when (message.method) {
             "turn/started" -> beginTurn(p.obj("turn").str("id"))
@@ -1155,7 +1045,10 @@ internal class ChatSession(private val project: Project, private val scope: Coro
                 val mark = when (it.str("status")) { "completed" -> "✓"; "inProgress" -> "›"; else -> "·" }
                 "$mark ${it.str("step")}"
             }
-            "thread/name/updated" -> if (p.str("threadName").isNotBlank()) threadTitle = p.str("threadName")
+            "thread/name/updated" -> if (p.str("threadName").isNotBlank()) {
+                threadTitle = p.str("threadName")
+                workspace.historyRevision++
+            }
             "thread/tokenUsage/updated" -> {
                 val usage = p.obj("tokenUsage")
                 val used = usage.obj("last").number("totalTokens")
@@ -1390,25 +1283,18 @@ internal class ChatSession(private val project: Project, private val scope: Coro
 
     private fun changed(updateControls: Boolean = false) {
         if (project.isDisposed) return
-        updateIdleTimer()
-        val active = running
-        if (foregroundTaskRunning != active) {
-            foregroundTaskRunning = active
-            if (active) project.getServiceIfCreated(InlineCodexSession::class.java)?.cancelSuggestion()
-        }
+        workspace.updateState()
         view?.scheduleRender(updateControls)
     }
 
     private fun cwdString() = cwd?.toString() ?: error(ui("没有本地项目目录"))
 
-    override fun dispose() {
-        idleTimer.stop()
-        client?.close()
+    fun dispose() {
+        scope.cancel()
         view = null
     }
 
     companion object {
-        private const val RECENT_THREAD = "local.codexChat.lastThread"
         private const val MAX_TEXT = 240_000
         private val FINAL_STATUSES = setOf("completed", "interrupted", "failed")
     }

@@ -84,6 +84,6 @@ class CommitMessageAction : DumbAwareAction() {
 private fun openChat(project: Project, action: (ChatPanel) -> Unit) {
     val window = ToolWindowManager.getInstance(project).getToolWindow("Codex Chat") ?: return
     window.activate({
-        project.getService(ChatSession::class.java).view?.let(action)
+        project.getService(ChatWorkspace::class.java).active.view?.let(action)
     })
 }

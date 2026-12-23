@@ -1,7 +1,7 @@
 <idea-plugin url="https://github.com/BONE-G/workbench-for-codex">
   <id>local.androidstudio.codexchat</id>
   <name>Workbench for Codex</name>
-  <version>0.7.4</version>
+  <version>0.7.5</version>
   <vendor>BONE-G</vendor>
   <resource-bundle>messages.CodexWorkbenchBundle</resource-bundle>
   <idea-version since-build="242" until-build="263.*"/>
@@ -13,7 +13,7 @@
     <ul>
       <li>Review changed files, compare edits and restore individual changes when a verified patch is available.</li>
       <li>Generate Git commit messages for selected changes with reusable prompts.</li>
-      <li>Resume project conversations and keep your model, approval and window preferences. Available in English and Simplified Chinese.</li>
+      <li>Switch between tasks in tabs, resume project conversations and keep your model, approval and window preferences. Available in English and Simplified Chinese.</li>
     </ul>
     <p>This independent project requires a local Codex CLI with app-server support and a configured model provider. Provider charges may apply. After project consent, Codex can send prompts and project context to the configured provider. Next message suggestions are local by default. Optional model suggestions can send excerpts of the current exchange. Optional inline completion can send code around the caret and is off by default.</p>
     <p>Copyright © 2026 BONE-G. Licensed under GNU GPL version 3 only, without warranty to the extent permitted by law.
@@ -21,6 +21,9 @@
   ]]></description>
   <change-notes><![CDATA[
     <ul>
+      <li>Switch between tasks while Codex works. Each tab keeps its own draft, attachments, queue and approvals. Tasks in a project share one Codex connection and working directory.</li>
+      <li>Open task history faster with the local Codex index. The first load shows available results while the full list refreshes in the background.</li>
+      <li>Keep history separate for projects with similar names. Workbench checks the project directory before resuming a conversation and returns to the existing tab for an open task.</li>
       <li>Adjacent links to the same local file now appear once, using the image caption when available. Links in separate table cells or list items and links to different code positions remain distinct.</li>
       <li>Allow the IDE to update Workbench without restarting when it is idle. Upgrading from 0.7.1 or earlier still requires one restart.</li>
       <li>Leave plugin enablement and Backup and Sync to the IDE. Workbench defers live updates while tasks are running or drafts are unsent.</li>

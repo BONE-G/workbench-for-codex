@@ -11,9 +11,9 @@ class WorkbenchPluginLifecycle : DynamicPluginListener {
         // 升级时只看已经打开的会话，不为检查创建服务或启动 CLI。
         for (project in ProjectManager.getInstance().openProjects) {
             if (project.isDisposed) continue
-            val session = project.getServiceIfCreated(ChatSession::class.java)
+            val workspace = project.getServiceIfCreated(ChatWorkspace::class.java)
             val commits = project.getServiceIfCreated(CommitMessageGenerator::class.java)
-            if (session?.preventsUnload == true || commits?.generating == true) {
+            if (workspace?.preventsUnload == true || commits?.generating == true) {
                 throw CannotUnloadPluginException(ui("工作台中有未完成的任务或未发送的内容，请稍后更新。"))
             }
         }

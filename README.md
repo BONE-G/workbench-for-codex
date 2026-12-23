@@ -1,10 +1,10 @@
 # Workbench for Codex
 
-An independent, open-source tool window for running Codex in IntelliJ IDEA, WebStorm and Android Studio. It supports IntelliJ Platform builds 242 through 263.* (2024.2–2026.3). Attach files, steer a running task, queue follow-ups, review or restore changes, and draft Git commit messages. The interface supports English and Simplified Chinese.
+An independent, open-source tool window for running Codex in IntelliJ IDEA, WebStorm and Android Studio. It supports IntelliJ Platform builds 242 through 263.* (2024.2–2026.3). Switch between concurrent tasks in tabs, attach files, steer a running task, queue follow-ups, review or restore changes, and draft Git commit messages. The interface supports English and Simplified Chinese.
 
 The plugin uses a local Codex CLI with app-server support. A standalone [Codex CLI](https://github.com/openai/codex) installation (`npm install -g @openai/codex`) works across IDE upgrades. On Windows and macOS the plugin can also use a compatible CLI from the desktop app or the IDE's Codex agent cache. Sign in to your provider, which may charge for model usage. The plugin asks for project permission before connecting. Inline completion is off by default. Read the [privacy notice](PRIVACY.md) before sharing code.
 
-To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.7.4 release build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
+To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.7.5 release build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
 
 When upgrading from 0.7.1 or earlier, restart the IDE once. After that, the IDE can update an idle workbench in place. Finish running tasks and save any drafts before updating. The IDE manages plugin enablement and Backup and Sync.
 
@@ -15,7 +15,7 @@ When upgrading from 0.7.1 or earlier, restart the IDE once. After that, the IDE 
 ## 安装
 
 1. 在 IDE 中打开 **Settings → Plugins**。
-2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.7.4.zip**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.7.5.zip**。
 3. 如 IDE 提示重启，请重启一次，再打开右侧 **Codex 工作台**。
 
 从 0.7.1 或更早版本升级仍需重启一次。此后，工作台空闲时支持动态升级。插件启用状态和 **Backup and Sync** 均由 IDE 管理。有运行中的任务、待发送的消息、草稿或附件时，工作台会请求暂缓卸载。若 IDE 提示重启，请先完成任务并保存未发送的内容。
@@ -58,6 +58,10 @@ Codex 在对话中提问时，点击选项行或填写自己的答案。答完�
 
 点击 **新任务** 后，可以直接选择修改当前文件、制定计划、解释当前文件或审阅 Git 改动。输入框提示会随任务模式更新。
 
+任务运行时也能点 **新任务** 或 **历史**。打开第二个任务后，点击工作台上方的标签即可切换。各标签分别保留输入、附件、队列和审批，切走后任务继续运行。多个任务共用本项目的 Codex 连接和工作目录，建议避免同时修改同一文件。
+
+标签旁的 **×** 只关闭空闲标签，历史记录仍会保留。有未完成任务或未发送内容时，关闭按钮会暂时禁用。草稿只保留在当前 IDE 会话中，重启后工作台只尝试恢复上次选中的对话。
+
 | 操作 | 用法 |
 | --- | --- |
 | 发起请求 | 空闲时按 Enter，聊天区马上显示消息和发送状态。Shift+Enter 换行。 |
@@ -80,7 +84,7 @@ Codex 在对话中提问时，点击选项行或填写自己的答案。答完�
 
 ## 其他入口
 
-- **历史**在当前工作台内显示本项目的任务。输入关键词筛选标题，单击任务或用上下方向键选中后按 Enter 打开。按 Esc 或点左上角的返回箭头可回到原对话，保留草稿和附件。
+- **历史**按项目根目录匹配最近 75 条未归档任务。首次打开时优先显示本地索引，后台核对记录。点右上角刷新可重新核对。输入关键词筛选标题，单击任务或用上下方向键选中后按 Enter 打开。已打开的任务会切回原标签。按 Esc 或点左上角的返回箭头可回到原对话。
 - 其他窗口占用对话时，工作台会以只读方式显示已保存的消息。在输入框内点 **重试连接** 可刷新记录并重新尝试连接原对话，也可以点 **在新分支中继续** 保留原对话并创建独立分支。草稿和附件会保留，需手动发送。
 - 历史回复在独立线程中排版。回复和表格中的相对路径从当前项目根目录解析。相邻链接指向同一本地文件的同一位置时，只显示一个入口，优先保留图片说明。表格中的不同单元格和列表中的不同条目各自保留链接。点击图片标题或文件链接可预览项目内的文件，点击 ZIP 链接会在系统文件管理器中定位已有的压缩包。链接带有 `:行号`、`:行号:列号` 或 `#L行号` 时会直接定位到对应代码。菜单提供创建分支、重命名和归档。
 - 右键编辑器可以加入整份文件或选区，也可以准备解释、修复、重构、生成代码、测试和文档注释的请求。

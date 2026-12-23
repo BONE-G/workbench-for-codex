@@ -165,6 +165,20 @@ stream_max_retries = 0
   assert.ok(media.some(item => item.type === "input_image" && JSON.stringify(item).includes("data:image/")), "local image reaches the model as image input");
   assert.ok(media.some(item => item.type === "input_audio" && JSON.stringify(item).includes("data:audio/")), "local audio reaches the model as audio input");
   console.log("Real Codex app-server converted mixed text, image and audio to native model inputs.");
+  // 第一个任务仍在等待响应，在同一连接上启动并完成另一个任务，再回到第一个任务插入消息。
+  const {thread: parallel} = await rpc("thread/start", {
+    cwd: scratch, ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
+  });
+  const otherText = "Independent workbench task";
+  const {turn: otherTurn} = await rpc("turn/start", {
+    threadId: parallel.id, input: [{type: "text", text: otherText, text_elements: []}],
+  });
+  const otherDone = await waitFor(() => events.find(event => event.method === "turn/completed" &&
+    event.params.threadId === parallel.id && event.params.turn.id === otherTurn.id), "parallel task completed");
+  assert.equal(otherDone.params.turn.status, "completed");
+  assert.ok(!events.some(event => event.method === "turn/completed" && event.params.threadId === thread.id));
+  assert.ok(!requests.some(request => request.includes(otherText) && request.includes("First synthetic prompt.")));
+  console.log("Two tasks shared one Codex app-server and the second finished while the first was still running.");
   const reply = readFileSync(path.join(scratch, "question-reply.txt"), "utf8");
   const answers = JSON.parse(reply.split("\n")[1]);
   assert.deepEqual(answers.map(item => JSON.parse(item.questionItemId)),
@@ -216,7 +230,11 @@ stream_max_retries = 0
     event.params.turn.id === next.turn.id), "new turn completed");
   const list = await rpc("thread/list", {cwd: scratch, limit: 75, archived: false});
   assert.ok(list.data.some(({id}) => id === reviewThread.id), "project history includes the persisted thread");
+  const header = (await rpc("thread/read", {threadId: reviewThread.id, includeTurns: false})).thread;
+  assert.equal(path.relative(scratch, header.cwd), "");
+  assert.deepEqual(header.turns, []);
   const resumed = await rpc("thread/resume", {threadId: reviewThread.id, excludeTurns: true});
+  assert.equal(path.relative(scratch, resumed.thread.cwd), "");
   assert.deepEqual(resumed.thread.turns, []);
   const recent = await rpc("thread/turns/list", {
     threadId: reviewThread.id, cursor: resumed.turnsBackwardsCursor ?? undefined,

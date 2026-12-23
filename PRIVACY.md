@@ -1,6 +1,6 @@
 # Workbench for Codex privacy notice
 
-Version 0.7.4 · 2026-12-23 · Maintained by [BONE-G](https://github.com/BONE-G)
+Version 0.7.5 · 2026-12-23 · Maintained by [BONE-G](https://github.com/BONE-G)
 
 ## Where data goes
 
@@ -19,7 +19,7 @@ Checks for common credential patterns and sensitive file names cover some inputs
 
 ## Storage and controls
 
-The IDE stores preferences, permission choices, prompt templates, window state and the most recent conversation ID. Access choices, including full access when selected, can persist across restarts for the project. You can change the access mode in the workbench. Queued messages are held in memory. Clipboard images may be copied into the IDE system directory under `codex-workbench/clipboard` for use in requests and history previews.
+The IDE stores preferences, permission choices, prompt templates, window state, the most recently selected conversation ID and the IDE’s project location identifier. Access choices, including full access when selected, can persist across restarts for the project. You can change the access mode in the workbench. The workbench keeps the task list cache, draft text and queued messages in memory for the current IDE session. Tasks continue running when you switch tabs. Clipboard images may be copied into the IDE system directory under `codex-workbench/clipboard` for use in requests and history previews.
 
 To stop new requests, stop any running work and revoke project data permission from the workbench menu. You can also disable inline completion under **Settings → Tools → Codex Workbench**. The workbench menu can remove clipboard copies from prior IDE sessions. Removing these images may break older previews. Revoking access does not erase data already sent. Use Codex and your provider's controls for stored conversations and provider data.
 
@@ -39,6 +39,6 @@ For general questions, use [the project issue tracker](https://github.com/BONE-G
 
 下一条消息预测默认仅使用本地规则，不额外请求模型。手动选择 **使用当前模型** 后，每轮结束时最多额外请求一次，使用本轮最近一次已发送消息的末尾 800 个字符和最终回复的末尾 1,800 个字符。插件通过临时只读会话请求预测，不附加未发送的草稿或附件。模型服务可能计费，并依其规则保留数据。采纳建议并发送后，消息才会出现在对话中。可在 **设置 → 工具 → Codex 工作台** 中关闭预测。
 
-IDE 保存偏好、授权选择、提示词模板、窗口状态和最近对话标识。已选的完整访问可在重启后继续生效，可在工作台调整。排队消息保留在内存中。粘贴的截图副本可能留在 IDE 系统目录供历史预览。工作台菜单可以清理此前启动会话留下的截图，清理后相关预览可能失效。
+IDE 保存偏好、授权选择、提示词模板、窗口状态、最近选中的对话标识和 IDE 的项目位置标识。已选的完整访问可在重启后继续生效，可在工作台调整。工作台仅在当前 IDE 会话的内存中保留任务列表缓存、草稿文本和排队消息。切换标签后，原任务会继续运行。粘贴的截图副本可能留在 IDE 系统目录供历史预览。工作台菜单可以清理此前启动会话留下的截图，清理后相关预览可能失效。
 
 停止正在运行的任务后，可从工作台菜单撤回项目数据授权，并在插件设置中关闭行内补全。撤回授权不会删除已发送的数据。历史记录和服务端数据请通过 Codex 和相应提供方管理。公开反馈请使用上面的项目问题跟踪页，避免附带任何隐私信息。

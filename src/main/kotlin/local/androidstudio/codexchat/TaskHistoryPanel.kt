@@ -14,6 +14,7 @@ import java.awt.event.ActionEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.nio.file.Path
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -28,6 +29,56 @@ import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
+
+internal fun projectMatches(cwd: Path, thread: JsonObject): Boolean {
+    val path = thread.str("cwd")
+    if (path.isBlank()) return false
+    // 按所在系统的路径规则精确比较，不接受同名前缀、子项目或缺少来源的记录。
+    return runCatching { Path.of(path).normalize() == cwd }.getOrDefault(false)
+}
+
+internal suspend fun CodexClient.belongsToProject(id: String, cwd: Path): Boolean {
+    val header = request("thread/read", json("threadId" to id, "includeTurns" to false)).obj("thread")
+    return header.str("id") == id && projectMatches(cwd, header)
+}
+
+internal suspend fun CodexClient.loadProjectHistory(
+    cwd: Path,
+    verify: Boolean = true,
+    preview: ((List<JsonObject>) -> Unit)? = null,
+): List<JsonObject> {
+    suspend fun list(indexed: Boolean): List<JsonObject> {
+        val params = json("cwd" to cwd.toString(), "limit" to 75, "archived" to false)
+        if (indexed) params.addProperty("useStateDbOnly", true)
+        return request("thread/list", params).arr("data").objects().filter { projectMatches(cwd, it) }
+    }
+
+    val indexed = try {
+        list(true)
+    } catch (error: CodexRpcException) {
+        if (error.code != -32602) throw error
+        return list(false)
+    }
+    if (indexed.isNotEmpty()) {
+        if (!verify) return indexed
+        preview?.invoke(indexed)
+    }
+
+    // 首次及手动刷新时让 CLI 修复索引。旧记录的工作目录可能已改变，
+    // 两份列表不一致时重新按当前索引取归属，避免把旧项目的任务带回来。
+    val scanned = list(false)
+    if (indexed.map { it.str("id") } == scanned.map { it.str("id") }) return scanned
+    val repaired = list(true)
+    if (repaired.isNotEmpty() || scanned.isEmpty()) return repaired
+    // 索引尚未建立时，只显示可用任务头确认属于本项目的记录。
+    return scanned.filter { row ->
+        try {
+            belongsToProject(row.str("id"), cwd)
+        } catch (_: CodexRpcException) {
+            false
+        }
+    }
+}
 
 internal class TaskHistoryPanel(
     projectName: String,
@@ -153,14 +204,14 @@ internal class TaskHistoryPanel(
         filterTasks()
     }
 
-    fun startLoading(opening: Boolean) {
-        loading = true
+    fun startLoading(opening: Boolean, refreshing: Boolean = true) {
+        loading = refreshing
         failure = null
         if (opening && search.text.isNotEmpty()) search.text = "" else filterTasks()
         search.requestFocusInWindow()
     }
 
-    fun display(threads: List<JsonObject>) {
+    fun display(threads: List<JsonObject>, refreshing: Boolean = false) {
         val today = LocalDate.now()
         tasks = threads.mapNotNull { thread ->
             val id = thread.str("id").ifBlank { return@mapNotNull null }
@@ -174,7 +225,7 @@ internal class TaskHistoryPanel(
             } else ""
             Task(id, name, time)
         }
-        loading = false
+        loading = refreshing
         failure = null
         filterTasks()
     }

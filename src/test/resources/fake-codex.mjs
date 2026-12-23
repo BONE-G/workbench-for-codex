@@ -3,6 +3,8 @@ import readline from "node:readline";
 const input = readline.createInterface({input: process.stdin});
 let turn = null;
 let occupied = true;
+const repaired = new Set();
+let lastListPath;
 
 function reply(id, result) {
   process.stdout.write(JSON.stringify({id, result}) + "\n");
@@ -37,6 +39,29 @@ input.on("line", (line) => {
       }
       reply(id, {thread: {id: "fixture-thread", turns: []}, model: "fixture-model"});
       break;
+    case "thread/list": {
+      const cwd = params.cwd;
+      lastListPath = cwd;
+      if (!cwd || params.limit !== 75 || params.archived !== false) {
+        reject(id, "Expected unarchived project history");
+        break;
+      }
+      if (params.useStateDbOnly && cwd.endsWith("legacy")) {
+        reject(id, "unknown field useStateDbOnly");
+        break;
+      }
+      if (cwd.endsWith("empty-index")) {
+        reply(id, {data: params.useStateDbOnly ? [] : [{id: "own", cwd}, {id: "wrong-project", cwd}]});
+        break;
+      }
+      const data = [{id: "current", cwd}, {id: "sibling", cwd: cwd + "1"},
+        {id: "child", cwd: cwd + "/module"}, {id: "missing"}];
+      if (!params.useStateDbOnly) repaired.add(cwd);
+      if (repaired.has(cwd)) data.push({id: "repaired", cwd});
+      if (!params.useStateDbOnly && !cwd.endsWith("legacy")) data.push({id: "old-project", cwd});
+      reply(id, {data});
+      break;
+    }
     case "thread/resume": {
       const threadId = params.threadId;
       if (threadId === "denied") reject(id, "permission denied");
@@ -46,6 +71,11 @@ input.on("line", (line) => {
       break;
     }
     case "thread/read": {
+      if (params.threadId === "own" || params.threadId === "wrong-project") {
+        if (params.includeTurns !== false) reject(id, "unexpected transcript read");
+        else reply(id, {thread: {id: params.threadId, cwd: lastListPath + (params.threadId === "own" ? "" : "1")}});
+        break;
+      }
       const turns = params.includeTurns ? [{id: "full", items: []}] : [];
       reply(id, {thread: {id: params.threadId, name: "Shared history", turns, status: {type: "notLoaded"}}});
       break;

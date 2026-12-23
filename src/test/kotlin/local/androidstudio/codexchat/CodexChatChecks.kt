@@ -304,7 +304,7 @@ private fun checkTaskHistoryPanel() = SwingUtilities.invokeAndWait {
     val first = json("id" to "first", "name" to "修复界面", "updatedAt" to 1_700_000_000)
     val second = json("id" to "second", "preview" to "检查 @[View.kt](file:///D:/Project/View.kt)\n其他文字")
     history.startLoading(true)
-    history.display(listOf(first, second, json("name" to "missing id")))
+    history.display(listOf(first, second, json("name" to "missing id")), refreshing = true)
     val list = history.components.filterIsInstance<JScrollPane>().single().viewport.view as JList<*>
     check(list.model.size == 2 && list.selectedIndex == 0)
     check(history.search.parent != null && SwingUtilities.isDescendingFrom(list, history))
@@ -1308,6 +1308,22 @@ private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000)
         check(load.begin() && load.finish(ready = true) == null)
         check(preSendModels.single().str("model") == "fixture-model")
         check(preSendModels.single().arr("supportedReasoningEfforts").objects().map { it.str("reasoningEffort") } == listOf("low", "high"))
+        val path = cwd.resolve("Sample").toAbsolutePath().normalize()
+        var previewIds = emptyList<String>()
+        val all = client.loadProjectHistory(path) { previewIds = it.map { row -> row.str("id") } }
+        check(previewIds == listOf("current"))
+        check(all.map { it.str("id") } == listOf("current", "repaired"))
+        val sibling = client.loadProjectHistory(path.resolveSibling("Sample1"), verify = false)
+        check(sibling.single().str("cwd").endsWith("Sample1"))
+        val legacyList = client.loadProjectHistory(path.resolveSibling("legacy")) { error("Unexpected preview") }
+        check(legacyList.size == 2)
+        check(projectMatches(path, json("cwd" to path.resolve("nested/..").toString())))
+        check(!projectMatches(path, json("cwd" to "bad\u0000path")))
+        val unindexed = path.resolveSibling("empty-index")
+        check(client.loadProjectHistory(unindexed).single().str("id") == "own")
+        check(runCatching { client.loadThreadHistory("wrong-project", unindexed) }.exceptionOrNull()?.message ==
+            ui("该任务不属于当前项目"))
+        println("Indexed history, full refresh, legacy fallback and exact project isolation passed")
         println("App-server exposes models and supported reasoning before starting a conversation or turn")
         val preview = client.loadThreadHistory("shared")
         check(preview.readOnly && preview.response.obj("thread").str("name") == "Shared history")
@@ -1358,7 +1374,7 @@ private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000)
 }
 
 private fun checkSteerMessages(project: Project, scope: CoroutineScope) {
-    val session = ChatSession(project, scope)
+    val session = ChatWorkspace(project, scope).active
     // 独立进程没有 IDE 项目信任服务，直接按协议顺序驱动正式会话的消息处理，避免打开真实项目。
     fun method(name: String) = session.javaClass.declaredMethods.single { it.name == name }.apply { isAccessible = true }
     val show = method("showSubmission")
@@ -1425,43 +1441,109 @@ private fun checkSteerMessages(project: Project, scope: CoroutineScope) {
     println("Steering bubbles, delayed compaction, attachments, repeated input, late receipts and unsent queue passed")
 }
 
+private fun checkTaskSwitching(project: Project, scope: CoroutineScope, client: CodexClient) {
+    val workspace = ChatWorkspace(project, scope)
+    val first = workspace.active
+    fun bind(session: ChatSession, id: String) {
+        val method = session.javaClass.declaredMethods.single { it.name == "adoptThread" }
+        method.isAccessible = true
+        method.invoke(session, json("thread" to json("id" to id, "name" to "Task $id")), false, false)
+    }
+    fun deliver(method: String, params: JsonObject, approval: Boolean = false) = runBlocking {
+        val id = if (approval) json("id" to "gate").get("id") else null
+        workspace.route(client, ServerMessage(method, params, id))
+    }
+    fun turn(id: String, status: String) =
+        json("threadId" to id, "turn" to json("id" to "turn-$id", "status" to status))
+    try {
+        check(workspace.open() === first)
+        bind(first, "A")
+        deliver("turn/started", turn("A", "inProgress"))
+        val second = workspace.open()
+        check(first !== second && workspace.active === second && workspace.foregroundTaskRunning)
+        check(!workspace.close(first) && workspace.preventsUnload)
+        bind(second, "B")
+        deliver("turn/started", turn("B", "inProgress"))
+        for (id in listOf("A", "B", "A", "unrelated")) {
+            deliver("item/agentMessage/delta", json("threadId" to id, "turnId" to "turn-$id", "itemId" to "same", "delta" to id))
+        }
+        check(first.entries.single().text == "AA" && second.entries.single().text == "B")
+        deliver("item/commandExecution/requestApproval", json("threadId" to "A", "turnId" to "turn-A"), true)
+        check(first.needsAnswer && !second.needsAnswer && workspace.active === second)
+        val tab = TaskTab(first, { workspace.select(first) }, { error("Closed active task") })
+        val buttons = tab.components.filterIsInstance<JButton>()
+        check(buttons.first().text.contains(ui("待确认")) && !buttons.last().isEnabled)
+        buttons.first().doClick(0)
+        check(workspace.active === first && workspace.lastThreadId == "A")
+        deliver("serverRequest/resolved", json("requestId" to "gate"))
+        check(!first.needsAnswer)
+        deliver("turn/completed", turn("B", "completed"))
+        check(!second.running && first.running && workspace.foregroundTaskRunning)
+        check(workspace.open("B") === second && workspace.sessions.size == 2)
+        deliver("thread/name/updated", json("threadId" to "A", "threadName" to "Changed A"))
+        check(workspace.lastThreadId == "B" && first.title == "Changed A" && second.title == "Task B")
+        deliver("turn/completed", turn("A", "completed"))
+        check(!workspace.foregroundTaskRunning && !workspace.preventsUnload)
+        val draft = Submission("pending", composeInput("pending", emptyList()), TurnOptions(ChatMode.AGENT, AccessMode.WORKSPACE))
+        first.javaClass.getDeclaredMethod("returnToQueue", Collection::class.java).apply { isAccessible = true }
+            .invoke(first, listOf(draft))
+        check(workspace.preventsUnload && !workspace.close(first) && second.queued.isEmpty())
+        check(workspace.open("A") === first && first.takeQueued(draft.id) === draft)
+        check(workspace.close(first) && workspace.active === second && workspace.lastThreadId == "B")
+        check(!workspace.close(second) && workspace.sessions.size == 1)
+    } finally {
+        workspace.dispose()
+    }
+    println("Parallel tasks, tab switching, event isolation, approvals, queue, recent task and close protection passed")
+}
+
 private fun checkWorkbenchIdle(scope: CoroutineScope, client: CodexClient) = SwingUtilities.invokeAndWait {
     // 独立测试进程只提供空项目设置，不读取开发者的最近对话和登录状态。
     val settings = TestSettings()
+    var basePath = "Sample"
     val type = Project::class.java
     val project = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
         when (method.name) {
             "getService" -> settings
+            "getBasePath" -> basePath
+            "getLocationHash" -> basePath
+            "getServiceIfCreated" -> null
             "isDisposed" -> false
             else -> error(method.name)
         }
     } as Project
     checkSteerMessages(project, scope)
-    val session = ChatSession(project, scope)
-    fun field(name: String) = session.javaClass.getDeclaredField(name).apply { isAccessible = true }
-    val timer = field("idleTimer").get(session) as Timer
+    checkTaskSwitching(project, scope, client)
+    // 模拟复制了 .idea 的相邻项目，不能误恢复原目录的任务。
+    basePath = "Sample1"
+    val workspace = ChatWorkspace(project, scope)
+    check(workspace.lastThreadId == null)
+    val session = workspace.active
+    fun field(owner: Any, name: String) = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }
+    val timer = field(workspace, "idleTimer").get(workspace) as Timer
     try {
-        session.windowVisibilityChanged(true)
-        check(!session.connected && !timer.isRunning && !session.preventsUnload)
-        field("client").set(session, client)
-        session.windowVisibilityChanged(false)
-        check(timer.isRunning && timer.initialDelay == 120_000 && !timer.isRepeats && !session.preventsUnload)
-        session.windowVisibilityChanged(true)
+        workspace.windowVisibilityChanged(true)
+        check(!session.connected && !timer.isRunning && !workspace.preventsUnload)
+        field(workspace, "client").set(workspace, client)
+        workspace.windowVisibilityChanged(false)
+        check(timer.isRunning && timer.initialDelay == 120_000 && !timer.isRepeats && !workspace.preventsUnload)
+        workspace.windowVisibilityChanged(true)
         check(!timer.isRunning && client.alive)
         for (flag in listOf("starting", "serverActive", "stopping", "historyLoading", "revertingPatch", "signingIn")) {
-            field(flag).setBoolean(session, true)
-            check(session.preventsUnload) { flag }
-            session.windowVisibilityChanged(false)
+            val owner = if (flag == "signingIn") workspace else session
+            field(owner, flag).setBoolean(owner, true)
+            check(workspace.preventsUnload) { flag }
+            workspace.windowVisibilityChanged(false)
             check(!timer.isRunning && client.alive)
-            field(flag).setBoolean(session, false)
-            check(!session.preventsUnload) { flag }
-            session.windowVisibilityChanged(true)
+            field(owner, flag).setBoolean(owner, false)
+            check(!workspace.preventsUnload) { flag }
+            workspace.windowVisibilityChanged(true)
         }
-        session.windowVisibilityChanged(false)
+        workspace.windowVisibilityChanged(false)
         timer.actionListeners.single().actionPerformed(ActionEvent(timer, 0, "timeout"))
         check(!session.connected && !client.alive)
     } finally {
-        session.dispose()
+        workspace.dispose()
     }
     println("Lazy workbench, hidden idle timeout, reopen and busy safeguards passed")
 }
