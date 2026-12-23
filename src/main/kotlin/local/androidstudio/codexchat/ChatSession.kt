@@ -278,9 +278,14 @@ internal class ChatSession(private val project: Project, private val scope: Coro
         if (canConnectCodex(project)) resume(id, threadTitle)
     }
 
+    private val hasActiveWork: Boolean
+        get() = busy || stopping || signingIn || approvals.isNotEmpty() || outgoing.isNotEmpty() || pendingSteers.isNotEmpty()
+
+    val preventsUnload: Boolean
+        get() = hasActiveWork || failedDraft != null || view?.hasDraft == true
+
     private val canReleaseClient: Boolean
-        get() = !workbenchVisible && client != null && !busy && !stopping && !signingIn &&
-            approvals.isEmpty() && outgoing.isEmpty() && pendingSteers.isEmpty()
+        get() = !workbenchVisible && client != null && !hasActiveWork
 
     private fun updateIdleTimer() {
         if (!canReleaseClient) {

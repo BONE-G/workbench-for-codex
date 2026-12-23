@@ -78,6 +78,10 @@ fun main(args: Array<String>) {
 private fun runChecks(args: Array<String>) = runBlocking {
     val staging = Path.of(args[0])
     val source = Path.of(args[1])
+    val descriptor = Files.readString(source.resolve("src/main/resources/META-INF/plugin.xml"))
+    check(!descriptor.contains("require-restart=\"true\""))
+    check(descriptor.contains(WorkbenchPluginLifecycle::class.java.name))
+    check(descriptor.contains("topic=\"com.intellij.ide.plugins.DynamicPluginListener\""))
     val sandbox = staging.resolve("test-project")
     Files.createDirectory(sandbox)
     checkCodexDiscovery(staging)
@@ -1338,14 +1342,17 @@ private fun checkSteerMessages(project: Project, scope: CoroutineScope) {
         val delayed = first.copy()
         show.invoke(session, delayed, false)
         session.javaClass.getDeclaredField("failedDraft").apply { isAccessible = true }.set(session, delayed)
+        check(session.preventsUnload)
         method("markUnconfirmed").invoke(session, "local:${delayed.id}", "发送未确认")
         check(session.entries.last().title == ui("发送未确认"))
         receive(echo(delayed, "late"))
         check(session.failedDraft == null && session.entries.count { it.text == "继续" } == 3)
+        check(!session.preventsUnload)
         val unsent = first.copy()
         show.invoke(session, unsent, false)
         method("returnToQueue").invoke(session, listOf(unsent))
         check(session.queuePaused && session.queued.single() === unsent)
+        check(session.preventsUnload)
         check(session.entries.none { it.id == "local:${unsent.id}" })
     } finally {
         session.dispose()
@@ -1370,17 +1377,19 @@ private fun checkWorkbenchIdle(scope: CoroutineScope, client: CodexClient) = Swi
     val timer = field("idleTimer").get(session) as Timer
     try {
         session.windowVisibilityChanged(true)
-        check(!session.connected && !timer.isRunning)
+        check(!session.connected && !timer.isRunning && !session.preventsUnload)
         field("client").set(session, client)
         session.windowVisibilityChanged(false)
-        check(timer.isRunning && timer.initialDelay == 120_000 && !timer.isRepeats)
+        check(timer.isRunning && timer.initialDelay == 120_000 && !timer.isRepeats && !session.preventsUnload)
         session.windowVisibilityChanged(true)
         check(!timer.isRunning && client.alive)
         for (flag in listOf("starting", "serverActive", "stopping", "historyLoading", "revertingPatch", "signingIn")) {
             field(flag).setBoolean(session, true)
+            check(session.preventsUnload) { flag }
             session.windowVisibilityChanged(false)
             check(!timer.isRunning && client.alive)
             field(flag).setBoolean(session, false)
+            check(!session.preventsUnload) { flag }
             session.windowVisibilityChanged(true)
         }
         session.windowVisibilityChanged(false)

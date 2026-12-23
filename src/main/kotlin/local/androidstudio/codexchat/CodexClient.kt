@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 private val gson = Gson()
-private const val CLIENT_VERSION = "0.7.1"
+private const val CLIENT_VERSION = "0.7.2"
 internal const val CODEX_IDLE_TIMEOUT_MS = 2 * 60 * 1000
 
 internal fun json(vararg values: Pair<String, Any?>): JsonObject = JsonObject().apply {
@@ -158,12 +158,14 @@ internal class CodexClient private constructor(private val process: Process) : A
             cwd: Path,
             environment: Map<String, String> = emptyMap(),
         ): CodexClient {
-            val client = withContext(Dispatchers.IO) {
-                val builder = ProcessBuilder(command).directory(cwd.toFile())
-                builder.environment().putAll(environment)
-                CodexClient(builder.start())
-            }
+            // 卸载插件时，协程可能在进程启动后、切回调用线程前取消。
+            var started: CodexClient? = null
             try {
+                val client = withContext(Dispatchers.IO) {
+                    val builder = ProcessBuilder(command).directory(cwd.toFile())
+                    builder.environment().putAll(environment)
+                    CodexClient(builder.start()).also { started = it }
+                }
                 client.request(
                     "initialize",
                     json(
@@ -174,7 +176,7 @@ internal class CodexClient private constructor(private val process: Process) : A
                 client.write(json("method" to "initialized"))
                 return client
             } catch (error: Exception) {
-                client.close()
+                started?.close()
                 throw error
             }
         }

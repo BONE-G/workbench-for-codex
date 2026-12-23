@@ -24,6 +24,7 @@ import com.intellij.vcs.commit.CommitWorkflowUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
@@ -95,6 +96,8 @@ class GenerateCommitMessageAction : DumbAwareAction() {
 
 @Service(Service.Level.PROJECT)
 internal class CommitMessageGenerator(private val project: Project, private val scope: CoroutineScope) {
+    val generating: Boolean get() = scope.coroutineContext[Job]?.children?.any { it.isActive } == true
+
     fun generate(base: Path, workflow: CommitWorkflowUi, message: CommitMessage) {
         val tracked = workflow.getIncludedChanges().toList()
         val unversioned = workflow.getIncludedUnversionedFiles().toList()

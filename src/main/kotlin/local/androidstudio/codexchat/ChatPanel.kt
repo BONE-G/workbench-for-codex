@@ -3,6 +3,7 @@ package local.androidstudio.codexchat
 import com.google.gson.JsonObject
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
+import com.intellij.ide.ui.LafManagerListener
 import com.intellij.ide.ui.UISettings
 import com.intellij.ide.ui.UISettingsListener
 import com.intellij.ide.util.PropertiesComponent
@@ -34,12 +35,15 @@ import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.ui.JBColor
+import com.intellij.ui.SizedIcon
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.content.ContentFactory
+import com.intellij.util.IconUtil
+import com.intellij.util.ui.JBImageIcon
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.WrapLayout
@@ -94,15 +98,23 @@ import javax.swing.event.DocumentListener
 
 class CodexToolWindow : ToolWindowFactory, DumbAware {
     override fun init(toolWindow: ToolWindow) {
+        fun updateIcon() {
+            // 侧栏缓存只保留渲染结果，避免 SVG 加载器在升级后继续引用旧插件。
+            val source = IconLoader.getIcon("/icons/expui/workbench.svg", javaClass)
+            val image = IconUtil.toImage(source) ?: return
+            toolWindow.setIcon(SizedIcon(JBImageIcon(image), source.iconWidth, source.iconHeight))
+        }
         fun updateTitle() {
             val title = ui(WORKBENCH_NAME)
             toolWindow.stripeTitle = title
             toolWindow.title = title
         }
+        updateIcon()
         updateTitle()
         val app = ApplicationManager.getApplication()
-        app.messageBus.connect(toolWindow.disposable)
-            .subscribe(WorkbenchLanguageListener.TOPIC, WorkbenchLanguageListener { updateTitle() })
+        val appConnection = app.messageBus.connect(toolWindow.disposable)
+        appConnection.subscribe(LafManagerListener.TOPIC, LafManagerListener { updateIcon() })
+        appConnection.subscribe(WorkbenchLanguageListener.TOPIC, WorkbenchLanguageListener { updateTitle() })
 
         val project = toolWindow.project
         if (project.isDefault || app.isHeadlessEnvironment) return
@@ -337,6 +349,8 @@ internal class ChatPanel(private val project: Project, private val session: Chat
         session.resume(id, name)
     }
     val preferredFocus: JComponent get() = if (historyPage.isVisible) historyPage.search else composer
+    val hasDraft: Boolean
+        get() = composer.document.length > 0 || attachments.isNotEmpty() || pendingAttachmentImports > 0 || checkingBeforeSend
     private val openSetup = localizedButton("配置 Codex CLI", AllIcons.General.Settings).apply {
         addActionListener { openCodexSettings() }
     }
