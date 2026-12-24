@@ -95,12 +95,18 @@ import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 
 class CodexToolWindow : ToolWindowFactory, DumbAware {
+    internal fun stripeIcon(size: Int): SizedIcon? {
+        // 位图不会跟着 SizedIcon 放大，先按侧栏尺寸渲染 SVG。缓存只保留像素，避免热升级后引用旧插件。
+        val source = IconLoader.getIcon("/icons/expui/workbench@20x20.svg", javaClass)
+        val scaled = IconUtil.scale(source, null, size / 20f)
+        val image = IconUtil.toImage(scaled) ?: return null
+        return SizedIcon(JBImageIcon(image), scaled.iconWidth, scaled.iconHeight)
+    }
+
     override fun init(toolWindow: ToolWindow) {
         fun updateIcon() {
-            // 侧栏缓存只保留渲染结果，避免 SVG 加载器在升级后继续引用旧插件。
-            val source = IconLoader.getIcon("/icons/expui/workbench.svg", javaClass)
-            val image = IconUtil.toImage(source) ?: return
-            toolWindow.setIcon(SizedIcon(JBImageIcon(image), source.iconWidth, source.iconHeight))
+            val size = JBUI.CurrentTheme.Toolbar.stripeToolbarButtonIconSize()
+            stripeIcon(size)?.let { toolWindow.setIcon(it) }
         }
         fun updateTitle() {
             val title = ui(WORKBENCH_NAME)

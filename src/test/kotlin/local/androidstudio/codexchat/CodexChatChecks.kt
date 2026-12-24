@@ -109,7 +109,29 @@ private fun runChecks(args: Array<String>) = runBlocking {
     checkRevert(sandbox.resolve("git"))
     checkFileRestore(sandbox.resolve("file-restore"))
     args.getOrNull(2)?.takeIf { it.isNotBlank() }?.let { checkRealCodex(Path.of(it), sandbox) }
+    checkStripeIcon()
     Unit
+}
+
+private fun checkStripeIcon() {
+    IconLoader.activate()
+    val window = CodexToolWindow()
+    for (size in listOf(16, 20)) {
+        val icon = checkNotNull(window.stripeIcon(size))
+        val width = JBUI.scale(size)
+        check(icon.iconWidth == width && icon.iconHeight == width)
+        // 只测外框会漏掉 SizedIcon 放大而位图仍然偏小的情况。
+        val image = BufferedImage(width, width, BufferedImage.TYPE_INT_ARGB)
+        val graphics = image.createGraphics()
+        try {
+            icon.paintIcon(null, graphics, 0, 0)
+        } finally {
+            graphics.dispose()
+        }
+        val ink = (0 until width).filter { image.getRGB(it, width / 2) ushr 24 > 64 }
+        check(ink.isNotEmpty() && ink.last() - ink.first() + 1 >= width * 0.85)
+    }
+    println("Workbench sidebar icon bounds and painted width passed")
 }
 
 private fun checkCodexDiscovery(staging: Path) {
