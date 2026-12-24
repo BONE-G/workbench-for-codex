@@ -4,7 +4,7 @@ An independent, open-source tool window for running Codex in IntelliJ IDEA, WebS
 
 The plugin uses a local Codex CLI with app-server support. A standalone [Codex CLI](https://github.com/openai/codex) installation (`npm install -g @openai/codex`) works across IDE upgrades. On Windows and macOS the plugin can also use a compatible CLI from the desktop app or the IDE's Codex agent cache. Sign in to your provider, which may charge for model usage. The plugin asks for project permission before connecting. Inline completion is off by default. Read the [privacy notice](PRIVACY.md) before sharing code.
 
-To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.7.5 release build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
+To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.7.6 build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
 
 When upgrading from 0.7.1 or earlier, restart the IDE once. After that, the IDE can update an idle workbench in place. Finish running tasks and save any drafts before updating. The IDE manages plugin enablement and Backup and Sync.
 
@@ -15,7 +15,7 @@ When upgrading from 0.7.1 or earlier, restart the IDE once. After that, the IDE 
 ## 安装
 
 1. 在 IDE 中打开 **Settings → Plugins**。
-2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.7.5.zip**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.7.6.zip**。
 3. 如 IDE 提示重启，请重启一次，再打开右侧 **Codex 工作台**。
 
 从 0.7.1 或更早版本升级仍需重启一次。此后，工作台空闲时支持动态升级。插件启用状态和 **Backup and Sync** 均由 IDE 管理。有运行中的任务、待发送的消息、草稿或附件时，工作台会请求暂缓卸载。若 IDE 提示重启，请先完成任务并保存未发送的内容。
@@ -50,8 +50,8 @@ Codex 在对话中提问时，点击选项行或填写自己的答案。答完�
 
 在 **Settings → Tools → Codex 工作台 → 下一条消息预测** 中可选择以下模式。
 
-- **仅本地建议** 为默认值。工作台根据本轮提问、回复及改动情况匹配下一步，不额外调用模型。没有合适建议时保持原提示。
-- **使用当前模型** 会通过当前 Codex 连接为完成的对话额外请求一次预测，可能增加用量。没有返回可用建议时使用本地建议。
+- **仅本地建议** 为默认值。工作台从本轮回复中找出仍失败的测试或待验证的场景，必要时参考本轮改动的文件名。例如回复提到“尚未在真机上验证横竖屏切换”，可建议“在真机上验证一下横竖屏切换。”没有明确的下一步时保持空白，不额外调用模型。
+- **使用当前模型** 会按本轮最近一次提问的语言和语气预测下一句，每轮最多额外请求一次，可能增加用量。模型判断无需追问时保留空白。请求失败或返回格式异常时使用本地建议。
 - **关闭** 会停止预测并清除未采纳的建议，保留已输入的草稿。
 
 ## 任务操作

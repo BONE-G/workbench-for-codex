@@ -1239,9 +1239,55 @@ private fun checkNextMessage() = SwingUtilities.invokeAndWait {
     check(exchange.localSuggestion()?.contains("Example.kt") == true)
     check(exchange.copy(prompt = "Explain this", answer = "Build failed").localSuggestion()?.startsWith("Find") == true)
     check(exchange.copy(mode = ChatMode.PLAN).localSuggestion()?.contains("计划") == true)
-    check(exchange.copy(answer = "还没验证", changed = true).localSuggestion()?.contains("验证") == true)
+    check(exchange.copy(answer = "还没验证", changed = true).localSuggestion() == null)
     check(exchange.copy(answer = "OK").localSuggestion() == null)
     check(exchange.copy(answer = "0.6.0 安装包已打包，暂未安装").localSuggestion()?.contains("安装 0.6.0") == true)
+
+    // 只推荐本轮明确剩下的动作。已完成的工作、代码示例、其他平台的结果不能互相覆盖。
+    fun expect(prompt: String, answer: String, expected: String?, changed: Boolean = true) {
+        val actual = CompletedExchange(prompt, answer, ChatMode.AGENT, changed).localSuggestion()
+        check(actual == expected) { "Expected $expected, got $actual for $answer" }
+    }
+    expect("检查横竖屏", "构建和单测通过，尚未在真机上验证横竖屏切换。", "在真机上验证一下横竖屏切换。")
+    expect("修复聊天丢字", "编译通过，尚未做真机验证。", "在真机上验证一下聊天丢字。")
+    expect("查一下", "已在 Windows 上验证通过。macOS 上尚未验证。", "在 macOS 上再测一下。")
+    expect("修一下 Ctrl+Enter", "已修好，尚未在 Android Studio 里实测。", "在 Android Studio 里验证一下 Ctrl+Enter。")
+    expect("排查历史加载", "根因在 History.kt，下一步建议核对切换任务时草稿是否保留。", "核对一下切换任务时草稿是否保留。", false)
+    expect("查一下缓存问题", "看过 Config.kt。根因在 History.kt。", "帮我修复 History.kt 里的这个问题并复测。", false)
+    expect("只分析，不要改", "问题在 History.kt。", "具体说说 History.kt 里应该怎么改。", false)
+    expect("修复编译", "之前编译失败，修复后构建通过。", null)
+    expect("检查一下", "之前编译失败，已定位到原因并修复了。", null)
+    expect("修复并测试", "第一次测试失败，修复后测试全部通过。", null)
+    expect("帮我检查", "未在 macOS 验证输入法。Windows 复测通过。", "在 macOS 验证一下输入法。")
+    expect("帮我检查", "尚未验证键盘操作。随后补测，所有测试通过。", null)
+    expect("再看一次", "```text\n测试失败\n```\n已完成。", null)
+    expect("这是干嘛的", "Example.kt 负责存储窗口的位置。", null, false)
+    expect("优化一下", "已修改 Example.kt。", null)
+    expect("修复", "测试通过，只有 `:app:testDebug` 仍然失败。", "查一下 :app:testDebug 失败的原因，给我最小修复方案。")
+    expect("发我安装包", "已从 0.7.5 升级到 0.7.6，codex-workbench-0.7.6.zip 已打包，未安装。", "帮我安装 0.7.6 并验证这次改动。")
+    expect("通过后我自行更新", "0.7.6 安装包已打包，暂未安装。", null)
+    expect("我自己装", "0.7.6 安装包已打包，暂未安装。", null)
+    expect("Check the fix", "HistoryTest failed. Build succeeded.", "Find out why HistoryTest failed and suggest the smallest fix.")
+    expect("Check the fix", "Tests failed. All tests passed after the fix.", null)
+    expect("Check the fix", "All checks passed. No failing tests.", null)
+    expect("Check the fix", "Build failed initially but passed after the fix.", null)
+    expect("Test paste", "Clipboard paste was not tested on macOS.", "Verify clipboard paste on macOS.")
+    expect("Check task switching", "Next step: verify draft isolation between tabs.", "Verify draft isolation between tabs.")
+    expect("Test the change", "Clipboard paste was not tested.", "Verify clipboard paste.")
+    expect("查下这个报错", "还需要检查 password = \"do-not-expose-this-value\"。", null)
+    expect("检查一下任务切换", "下一步建议检查任务切换。", null)
+    val pending = messages.dropLast(1) + ChatEntry("reply", "answer", "Codex", "还没验证。")
+    val changes = ChatEntry("summary", "changes", WorkbenchText("Done"), "",
+        changedFiles = listOf(ChangedFile("src/ui/Composer.kt", "update")))
+    check(completedExchange(draft, pending + changes, true)?.localSuggestion()?.contains("Composer.kt") == true)
+    check(completedExchange(draft, pending + changes.copy(changedFiles = listOf(ChangedFile("auth.json", "update"))), true)
+        ?.localSuggestion() == null)
+    check(!exchange.usefulDraft("看一下这个问题！"))
+    check(!exchange.usefulDraft("继续") && !exchange.usefulDraft("我已确认，允许操作"))
+    check(!exchange.usefulDraft("/review") && !exchange.usefulDraft("下一步\n开始"))
+    check(!exchange.copy(prompt = "不要安装").usefulDraft("安装 0.7.6"))
+    check(!exchange.copy(prompt = "只分析").usefulDraft("直接修改文件"))
+    println("Contextual follow-ups, resolved failures, explicit scope, local file names and silence passed")
 
     val scope = CoroutineScope(Dispatchers.Unconfined)
     val input = MessageComposer().apply {
@@ -1275,6 +1321,8 @@ private fun checkNextMessage() = SwingUtilities.invokeAndWait {
     check(input.text.isEmpty() && button.isVisible)
     input.dismissSuggestion()
     check(input.inputMap.get(tab) == original && input.emptyText.text == "placeholder")
+    input.offerSuggestion(scope, PredictionMode.MODEL, exchange) { "" }
+    check(!button.isVisible && input.emptyText.text == "placeholder")
     input.offerSuggestion(scope, PredictionMode.MODEL, exchange) { calls++; "再查一下调用顺序" }
     button.doClick(0)
     check(input.text == "再查一下调用顺序" && !button.isVisible)
@@ -1355,16 +1403,21 @@ private suspend fun checkProtocol(source: Path, cwd: Path) = withTimeout(15_000)
         check(client.events.receive().method == "serverRequest/resolved")
         client.request("turn/interrupt", json("threadId" to thread, "turnId" to turn))
         check(client.events.receive().params.obj("turn").str("status") == "interrupted")
-        val exchange = CompletedExchange("查一下原因", "问题在 Example.kt", ChatMode.AGENT, false)
-        val prediction = NextMessageRequest()
-        val result = async { prediction.predict(client, cwd.toString(), "fixture-model", exchange) }
-        repeat(2) {
-            val response = client.events.receive()
-            check(response.method == "turn/completed")
-            prediction.receive(response.params)
+        val exchange = CompletedExchange("查一下原因", "问题在 Example.kt", ChatMode.AGENT, false, "LocalOnly.kt")
+        suspend fun predict(request: CompletedExchange, model: JsonObject): String? {
+            val prediction = NextMessageRequest()
+            val result = async { prediction.predict(client, cwd.toString(), "fixture-model", request, model) }
+            repeat(2) {
+                val response = client.events.receive()
+                check(response.method == "turn/completed")
+                prediction.receive(response.params)
+            }
+            check(client.events.receive().method == "fixture/predictionReleased")
+            return result.await()
         }
-        check(result.await() == "再看一下调用链")
-        check(client.events.receive().method == "fixture/predictionReleased")
+        check(predict(exchange, preSendModels.single()) == "再看一下调用链")
+        val mediumOnly = json("supportedReasoningEfforts" to listOf(json("reasoningEffort" to "medium")))
+        check(predict(exchange.copy(answer = "已解决，所有测试通过"), mediumOnly) == "")
         val sensitive = exchange.copy(answer = "api_key = \"12345678901234567890\"")
         check(NextMessageRequest().predict(client, cwd.toString(), "fixture-model", sensitive) == null)
         println("Isolated read-only prediction, unrelated completion, cleanup and credential checks passed")

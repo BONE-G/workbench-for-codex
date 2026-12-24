@@ -98,13 +98,16 @@ input.on("line", (line) => {
     case "turn/start":
       if (params.threadId === "prediction") {
         const context = JSON.parse(params.input[0].text);
-        if (params.input.length !== 1 || context.user !== "查一下原因" || context.assistant !== "问题在 Example.kt" ||
+        const finishedTask = context.assistant === "已解决，所有测试通过";
+        if (params.input.length !== 1 || context.user !== "查一下原因" ||
+            context.assistant !== (finishedTask ? "已解决，所有测试通过" : "问题在 Example.kt") ||
+            (finishedTask ? "effort" in params : params.effort !== "low") ||
             !params.outputSchema?.properties?.message || Object.keys(context).length !== 2) {
           reject(id, "Unexpected prediction input");
           break;
         }
         const finished = {id: "prediction-turn", status: "completed", items: [
-          {type: "agentMessage", text: JSON.stringify({message: "再看一下调用链"})},
+          {type: "agentMessage", text: JSON.stringify({message: finishedTask ? "" : "再看一下调用链"})},
         ]};
         event("turn/completed", {threadId: "fixture-thread", turn: {...finished, status: "failed"}});
         event("turn/completed", {threadId: "prediction", turn: finished});

@@ -268,12 +268,12 @@ internal class ChatSession(val workspace: ChatWorkspace) {
     val isBlankTask: Boolean get() = taskId == null && messages.isEmpty() && !preventsUnload
     val needsAnswer: Boolean get() = approvals.isNotEmpty() || messages.values.any { it.question != null }
 
-    fun modelAcceptsAudio(modelId: String): Boolean {
-        val model = modelCatalog.firstOrNull {
-            if (modelId.isBlank()) it.flag("isDefault") else it.str("model").ifBlank { it.str("id") } == modelId
-        }
-        return model?.arr("inputModalities")?.any { it.isJsonPrimitive && it.asString == "audio" } == true
+    private fun modelDefinition(modelId: String) = modelCatalog.firstOrNull {
+        if (modelId.isBlank()) it.flag("isDefault") else it.str("model").ifBlank { it.str("id") } == modelId
     }
+
+    fun modelAcceptsAudio(modelId: String): Boolean =
+        modelDefinition(modelId)?.arr("inputModalities")?.any { it.isJsonPrimitive && it.asString == "audio" } == true
 
     fun initialize() = perform(localizedText("连接 Codex")) {
         if (!canConnectCodex(project)) {
@@ -298,7 +298,9 @@ internal class ChatSession(val workspace: ChatWorkspace) {
         val request = NextMessageRequest()
         prediction = request
         return try {
-            request.predict(rpc, cwdString(), model, exchange)
+            val definition = modelDefinition(model) ?: JsonObject()
+            val selected = model.ifBlank { definition.str("model").ifBlank { definition.str("id") } }
+            request.predict(rpc, cwdString(), selected, exchange, definition)
         } finally {
             if (prediction === request) prediction = null
         }
