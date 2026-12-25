@@ -1,7 +1,7 @@
 <idea-plugin url="https://github.com/BONE-G/workbench-for-codex">
   <id>local.androidstudio.codexchat</id>
   <name>Workbench for Codex</name>
-  <version>0.7.7</version>
+  <version>0.7.8</version>
   <vendor>BONE-G</vendor>
   <resource-bundle>messages.CodexWorkbenchBundle</resource-bundle>
   <idea-version since-build="242" until-build="263.*"/>
@@ -21,6 +21,7 @@
   ]]></description>
   <change-notes><![CDATA[
     <ul>
+      <li>Switch between recent tasks in one compact row. Open the task count to search all open tasks in this project. An orange indicator calls out background tasks waiting for your input.</li>
       <li>Match the Workbench sidebar icon to the IDE's tool window size in light and dark themes.</li>
       <li>Next message suggestions focus on unfinished checks, named failures and the latest result. Completed work can leave the composer clear. Model suggestions remain opt-in.</li>
       <li>Switch between tasks while Codex works. Each tab keeps its own draft, attachments, queue and approvals. Tasks in a project share one Codex connection and working directory.</li>

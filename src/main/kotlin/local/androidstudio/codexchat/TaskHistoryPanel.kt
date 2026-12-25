@@ -80,6 +80,35 @@ internal suspend fun CodexClient.loadProjectHistory(
     }
 }
 
+// 工作台内的已打开任务和历史任务共用搜索、键盘导航和鼠标命中规则。
+internal fun <T> bindTaskSearch(search: JBTextField, list: JBList<T>, filter: () -> Unit, open: (T) -> Unit) {
+    search.document.addDocumentListener(object : DocumentListener {
+        override fun insertUpdate(e: DocumentEvent) = filter()
+        override fun removeUpdate(e: DocumentEvent) = filter()
+        override fun changedUpdate(e: DocumentEvent) = filter()
+    })
+    list.addMouseListener(object : MouseAdapter() {
+        override fun mouseClicked(e: MouseEvent) {
+            if (!SwingUtilities.isLeftMouseButton(e) || e.clickCount != 1) return
+            val index = list.locationToIndex(e.point)
+            if (index >= 0 && list.getCellBounds(index, index)?.contains(e.point) == true) {
+                open(list.model.getElementAt(index))
+            }
+        }
+    })
+    search.addActionListener { list.selectedValue?.let(open) }
+    for ((key, step) in listOf(KeyEvent.VK_UP to -1, KeyEvent.VK_DOWN to 1)) {
+        search.inputMap.put(KeyStroke.getKeyStroke(key, 0), key)
+        search.actionMap.put(key, object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) {
+                if (list.model.size == 0) return
+                list.selectedIndex = (list.selectedIndex + step).coerceIn(0, list.model.size - 1)
+                list.ensureIndexIsVisible(list.selectedIndex)
+            }
+        })
+    }
+}
+
 internal class TaskHistoryPanel(
     projectName: String,
     back: () -> Unit,
@@ -159,36 +188,11 @@ internal class TaskHistoryPanel(
         backButton.addActionListener { back() }
         refreshButton.addActionListener { refresh() }
         clear.addActionListener { search.text = ""; search.requestFocusInWindow() }
-        search.document.addDocumentListener(object : DocumentListener {
-            override fun insertUpdate(e: DocumentEvent) = filterTasks()
-            override fun removeUpdate(e: DocumentEvent) = filterTasks()
-            override fun changedUpdate(e: DocumentEvent) = filterTasks()
-        })
-        list.addMouseListener(object : MouseAdapter() {
-            override fun mouseClicked(e: MouseEvent) {
-                if (!SwingUtilities.isLeftMouseButton(e) || e.clickCount != 1) return
-                val index = list.locationToIndex(e.point)
-                if (index >= 0 && list.getCellBounds(index, index)?.contains(e.point) == true) {
-                    val task = items[index]
-                    openTask(task.id, task.toString())
-                }
-            }
-        })
+        bindTaskSearch(search, list, ::filterTasks) { task -> openTask(task.id, task.toString()) }
         getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "back")
         actionMap.put("back", object : AbstractAction() {
             override fun actionPerformed(e: ActionEvent) = back()
         })
-        search.addActionListener { list.selectedValue?.let { openTask(it.id, it.toString()) } }
-        for ((key, step) in listOf(KeyEvent.VK_UP to -1, KeyEvent.VK_DOWN to 1)) {
-            search.inputMap.put(KeyStroke.getKeyStroke(key, 0), key)
-            search.actionMap.put(key, object : AbstractAction() {
-                override fun actionPerformed(e: ActionEvent) {
-                    if (items.isEmpty) return
-                    list.selectedIndex = (list.selectedIndex + step).coerceIn(0, items.size() - 1)
-                    list.ensureIndexIsVisible(list.selectedIndex)
-                }
-            })
-        }
         refreshLanguage()
     }
 

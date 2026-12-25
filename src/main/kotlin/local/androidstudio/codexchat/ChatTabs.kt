@@ -1,13 +1,9 @@
 package local.androidstudio.codexchat
 
-import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.util.Disposer
-import com.intellij.ui.components.JBScrollPane
-import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.UIUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,23 +15,19 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.event.HierarchyEvent
-import javax.swing.BoxLayout
 import javax.swing.JComponent
+import javax.swing.JLayeredPane
 import javax.swing.JPanel
-import javax.swing.SwingUtilities
 
 internal class ChatTabs(private val workspace: ChatWorkspace) : JPanel(BorderLayout()), Disposable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
     private val project = workspace.project
-    private val strip = JPanel().apply {
-        layout = BoxLayout(this, BoxLayout.X_AXIS)
-        background = chatBackground
+    val taskBar = TaskBar(workspace, ::selectTask, ::closeTask, ::newTask, ::showHistory)
+    private val body = object : JLayeredPane() {
+        override fun doLayout() {
+            for (child in components) child.setBounds(0, 0, width, height)
+        }
     }
-    private val scroll = JBScrollPane(strip, JBScrollPane.VERTICAL_SCROLLBAR_NEVER, JBScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED).apply {
-        border = JBUI.Borders.empty(2, 6, 0, 6)
-        viewport.background = chatBackground
-    }
-    private val tabs = mutableMapOf<ChatSession, TaskTab>()
     private val history = TaskHistoryPanel(project.name, ::showChat, ::showHistory) { id, name ->
         val session = workspace.open(id)
         showChat()
@@ -46,21 +38,28 @@ internal class ChatTabs(private val workspace: ChatWorkspace) : JPanel(BorderLay
     private var verifiedRevision = -1L
     private var content: JComponent? = null
     val showingHistory: Boolean get() = content === history
-    val preferredFocus: JComponent get() = if (showingHistory) history.search else checkNotNull(workspace.active.view).composer
+    val preferredFocus: JComponent get() = when {
+        showingHistory -> history.search
+        taskBar.dropdown.isVisible -> taskBar.dropdown.search
+        taskBar.editor.isVisible -> taskBar.editor
+        else -> checkNotNull(workspace.active.view).composer
+    }
 
     init {
         background = chatBackground
-        add(scroll, BorderLayout.NORTH)
-        for (session in workspace.sessions) addTab(session)
+        add(taskBar, BorderLayout.NORTH)
+        add(body, BorderLayout.CENTER)
+        body.add(taskBar.dropdown, JLayeredPane.PALETTE_LAYER as Any)
+        for (session in workspace.sessions) addPanel(session)
         display(checkNotNull(workspace.active.view).root)
         val connection = ApplicationManager.getApplication().messageBus.connect(this)
         connection.subscribe(WorkbenchLanguageListener.TOPIC, WorkbenchLanguageListener {
             history.refreshLanguage()
-            tabs.values.forEach { it.refresh() }
+            taskBar.refreshLanguage()
         })
         connection.subscribe(WorkbenchFontListener.TOPIC, WorkbenchFontListener {
             val font = workbenchFont()
-            refreshWorkbenchFonts(strip, font)
+            taskBar.refreshFonts(font)
             refreshWorkbenchFonts(history, font)
         })
         // 在同一个工具窗口里换标签，不能当成隐藏工作台或重新打开上一次的对话。
@@ -73,31 +72,32 @@ internal class ChatTabs(private val workspace: ChatWorkspace) : JPanel(BorderLay
     }
 
     private fun display(component: JComponent) {
+        taskBar.dismiss()
         if (content === component) return
-        content?.let { remove(it) }
+        content?.let { body.remove(it) }
         content = component
-        add(component, BorderLayout.CENTER)
+        taskBar.isVisible = !showingHistory
+        body.add(component, JLayeredPane.DEFAULT_LAYER as Any)
         revalidate()
         repaint()
     }
 
-    private fun addTab(session: ChatSession) {
+    private fun addPanel(session: ChatSession) {
         val panel = ChatPanel(project, session, this)
         session.view = panel
         Disposer.register(this, panel)
-        val tab = TaskTab(session, {
-            workspace.select(session)
-            showChat()
-        }, {
-            if (workspace.close(session)) {
-                Disposer.dispose(panel)
-                strip.remove(tabs.remove(session))
-                showChat()
-            }
-        })
-        tabs[session] = tab
-        strip.add(tab)
-        scroll.isVisible = tabs.size > 1
+    }
+
+    private fun selectTask(session: ChatSession) {
+        workspace.select(session)
+        showChat()
+    }
+
+    private fun closeTask(session: ChatSession) {
+        val panel = session.view ?: return
+        if (!workspace.close(session)) return
+        Disposer.dispose(panel)
+        showChat()
     }
 
     fun newTask() {
@@ -107,22 +107,18 @@ internal class ChatTabs(private val workspace: ChatWorkspace) : JPanel(BorderLay
 
     fun showChat() {
         val session = workspace.active
-        if (session !in tabs) addTab(session)
+        if (session.view == null) addPanel(session)
         val panel = checkNotNull(session.view)
         display(panel.root)
-        scroll.isVisible = tabs.size > 1
-        tabs.values.forEach { it.refresh() }
+        taskBar.sync()
         panel.onSelected()
         val id = session.taskId
         if (id != null && !session.attached && !session.busy && session.historyIssue == null &&
             canConnectCodex(project)) session.resume(id, session.title)
-        if (scroll.isVisible) SwingUtilities.invokeLater {
-            if (scope.isActive && workspace.active === session) tabs[session]?.let { strip.scrollRectToVisible(it.bounds) }
-        }
     }
 
     fun update(session: ChatSession) {
-        if (tabs.size > 1) tabs[session]?.refresh()
+        taskBar.update(session)
     }
 
     fun clearHistory() {
@@ -164,43 +160,5 @@ internal class ChatTabs(private val workspace: ChatWorkspace) : JPanel(BorderLay
     override fun dispose() {
         scope.cancel()
         workspace.windowVisibilityChanged(false)
-    }
-}
-
-internal class TaskTab(
-    private val session: ChatSession,
-    select: () -> Unit,
-    close: () -> Unit,
-) : JPanel(BorderLayout()) {
-    private val name = chatButton().apply { addActionListener { select() } }
-    private val remove = chatButton(icon = AllIcons.General.Close).apply { addActionListener { close() } }
-
-    init {
-        add(name, BorderLayout.CENTER)
-        add(remove, BorderLayout.EAST)
-        refresh()
-    }
-
-    fun refresh() {
-        val active = session === session.workspace.active
-        val draft = if (session.taskId == null && !session.running) session.view?.draftTitle.orEmpty() else ""
-        val label = draft.ifBlank { session.title }
-        val state = when {
-            session.needsAnswer -> ui("待确认")
-            session.running -> ui("运行中")
-            session.historyLoading -> ui("载入中")
-            session.historyIssue != null || session.composerError != null -> ui("需处理")
-            session.failedDraft != null || session.view?.hasDraft == true -> ui("草稿")
-            else -> ""
-        }
-        val short = if (label.length > 12) label.take(11) + "…" else label
-        val caption = if (state.isBlank()) short else "$state · $short"
-        if (name.text != caption) name.text = caption
-        name.toolTipText = label
-        name.foreground = if (active) UIUtil.getLabelForeground() else UIUtil.getContextHelpForeground()
-        background = if (active) chatSelection else chatBackground
-        remove.isEnabled = !session.preventsUnload
-        remove.toolTipText = if (remove.isEnabled) ui("关闭标签，保留历史") else ui("请先处理未完成的任务或草稿")
-        remove.accessibleContext.accessibleName = remove.toolTipText
     }
 }

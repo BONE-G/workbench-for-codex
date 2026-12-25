@@ -1,6 +1,6 @@
 # Workbench for Codex privacy notice
 
-Version 0.7.7 · 2026-12-24 · Maintained by [BONE-G](https://github.com/BONE-G)
+Version 0.7.8 · 2026-12-25 · Maintained by [BONE-G](https://github.com/BONE-G)
 
 ## Where data goes
 

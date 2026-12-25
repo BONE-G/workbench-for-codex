@@ -267,6 +267,7 @@ internal class ChatSession(val workspace: ChatWorkspace) {
         get() = hasActiveWork || failedDraft != null || view?.hasDraft == true
     val isBlankTask: Boolean get() = taskId == null && messages.isEmpty() && !preventsUnload
     val needsAnswer: Boolean get() = approvals.isNotEmpty() || messages.values.any { it.question != null }
+    var unreadCompletion = false
 
     private fun modelDefinition(modelId: String) = modelCatalog.firstOrNull {
         if (modelId.isBlank()) it.flag("isDefault") else it.str("model").ifBlank { it.str("id") } == modelId
@@ -480,6 +481,7 @@ internal class ChatSession(val workspace: ChatWorkspace) {
 
     private fun notifyTurnStarted() {
         val active = turnId ?: return
+        unreadCompletion = false
         clearQuestions(exceptTurn = active)
         visibleStart?.let { confirmSubmission(it, inserted = false) }
         if (turnStartedNanos == 0L) turnStartedNanos = System.nanoTime()
@@ -1083,6 +1085,7 @@ internal class ChatSession(val workspace: ChatWorkspace) {
     }
 
     private fun finishActiveTurn(id: String?, outcome: TurnOutcome, message: WorkbenchText) {
+        unreadCompletion = outcome == TurnOutcome.COMPLETED && workspace.active !== this
         if (outcome != TurnOutcome.COMPLETED) clearQuestions()
         awaitingEcho.clear()
         val hadChanges = turnEdits.isNotEmpty() || turnDiff != null
@@ -1238,6 +1241,7 @@ internal class ChatSession(val workspace: ChatWorkspace) {
     }
 
     private fun resetView() {
+        unreadCompletion = false
         historyIssue = null
         visibleStart = null
         awaitingEcho.clear()

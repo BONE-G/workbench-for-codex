@@ -1027,6 +1027,9 @@ private fun checkLocalization() {
     check(workbenchMessage(Locale.ENGLISH, "发送") == "Send")
     check(workbenchMessage(Locale.ENGLISH, "粘贴截图") == "Paste screenshot")
     check(workbenchMessage(Locale.ENGLISH, "搜索历史任务") == "Search task history")
+    check(workbenchMessage(Locale.ENGLISH, "搜索已打开的任务") == "Search open tasks")
+    check(workbenchMessage(Locale.ENGLISH, "已打开 {0} 个任务，{1} 个后台任务待确认", 5, 1) ==
+        "5 open tasks, 1 waiting for input in the background")
     check(workbenchMessage(Locale.ENGLISH, "重试连接") == "Reconnect")
     check(workbenchMessage(Locale.ENGLISH, "正在载入任务 {0}", "Task") == "Loading task Task")
     check(workbenchMessage(Locale.CHINA, "没有匹配的任务") == "没有匹配的任务")
@@ -1530,7 +1533,28 @@ private fun checkTaskSwitching(project: Project, scope: CoroutineScope, client: 
     }
     fun turn(id: String, status: String) =
         json("threadId" to id, "turn" to json("id" to "turn-$id", "status" to status))
+    lateinit var bar: TaskBar
+    var historyOpened = false
+    fun refresh() {
+        bar.dismiss()
+        bar.sync()
+        bar.doLayout()
+    }
+    bar = TaskBar(workspace, { workspace.select(it); refresh() }, { check(workspace.close(it)); refresh() },
+        { workspace.open(); refresh() }, { historyOpened = true })
+    val count = bar.components.filterIsInstance<JButton>().single { it.text == "1" }
+    val reminder = bar.components.filterIsInstance<JLabel>().single()
+    val chooser = bar.dropdown
+    fun layout(width: Int): List<TaskTab> {
+        bar.setSize(JBUI.scale(width), bar.preferredSize.height)
+        bar.doLayout()
+        val visible = bar.components.filterIsInstance<TaskTab>().filter { it.isVisible }
+        check(visible.single { it.active }.session === workspace.active)
+        check(visible.all { it.width > 0 && it.y == 0 && (!count.isVisible || it.x + it.width <= count.x) })
+        return visible
+    }
     try {
+        check(layout(320).size == 1 && !count.isVisible)
         check(workspace.open() === first)
         bind(first, "A")
         deliver("turn/started", turn("A", "inProgress"))
@@ -1545,31 +1569,113 @@ private fun checkTaskSwitching(project: Project, scope: CoroutineScope, client: 
         check(first.entries.single().text == "AA" && second.entries.single().text == "B")
         deliver("item/commandExecution/requestApproval", json("threadId" to "A", "turnId" to "turn-A"), true)
         check(first.needsAnswer && !second.needsAnswer && workspace.active === second)
-        val tab = TaskTab(first, { workspace.select(first) }, { error("Closed active task") })
+        refresh()
+        check(count.isVisible && count.text == "2" && reminder.isVisible)
+        check(layout(260).single().session === second)
+        val tab = layout(650).first { it.session === first }
         val buttons = tab.components.filterIsInstance<JButton>()
-        check(buttons.first().text.contains(ui("待确认")) && !buttons.last().isEnabled)
+        check(tab.state == TaskState.INPUT && buttons.first().text == "Task A" && !buttons.last().isEnabled)
+        check(buttons.first().toolTipText.contains(ui("待确认")) && !buttons.last().isVisible)
+        buttons.first().dispatchEvent(MouseEvent(buttons.first(), MouseEvent.MOUSE_CLICKED, 1, 0, 3, 3, 1, false, MouseEvent.BUTTON2))
+        check(workspace.sessions.size == 2)
         buttons.first().doClick(0)
-        check(workspace.active === first && workspace.lastThreadId == "A")
+        check(workspace.active === first && workspace.lastThreadId == "A" && !reminder.isVisible)
         deliver("serverRequest/resolved", json("requestId" to "gate"))
+        bar.update(first)
+        check(tab.state == TaskState.RUNNING)
         check(!first.needsAnswer)
         deliver("turn/completed", turn("B", "completed"))
         check(!second.running && first.running && workspace.foregroundTaskRunning)
+        bar.update(second)
+        check(layout(650).single { !it.active }.state == TaskState.DONE)
+        count.doClick(0)
+        check(chooser.isVisible && chooser.list.model.size == 2 && chooser.list.selectedValue.session === first)
+        chooser.search.text = "missing"
+        chooser.search.postActionEvent()
+        check(chooser.isVisible && chooser.list.model.size == 0 && workspace.active === first)
+        chooser.search.text = "tASk B"
+        check(chooser.list.model.size == 1 && chooser.list.selectedValue.session === second)
+        chooser.search.postActionEvent()
+        check(!chooser.isVisible && workspace.active === second && !second.unreadCompletion && !historyOpened)
         check(workspace.open("B") === second && workspace.sessions.size == 2)
         deliver("thread/name/updated", json("threadId" to "A", "threadName" to "Changed A"))
         check(workspace.lastThreadId == "B" && first.title == "Changed A" && second.title == "Task B")
         deliver("turn/completed", turn("A", "completed"))
         check(!workspace.foregroundTaskRunning && !workspace.preventsUnload)
+        bar.update(first)
+        check(tab.state == TaskState.DONE && tab.title == "Changed A")
+        bar.components.filterIsInstance<JButton>().single { it.toolTipText == ui("新任务") }.doClick(0)
+        val third = workspace.active
+        bind(third, "C")
+        val fourth = workspace.open()
+        bind(fourth, "D")
+        refresh()
+        check(count.text == "4" && layout(900).size == 4)
+        val compact = layout(410)
+        check(compact.size in 1..3 && first !in compact.map { it.session })
+        count.doClick(0)
+        val down = chooser.search.inputMap.get(KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, 0))
+        chooser.search.actionMap.get(down).actionPerformed(ActionEvent(chooser.search, 0, "down"))
+        check(chooser.list.selectedValue.session === third)
+        deliver("turn/started", turn("D", "inProgress"))
+        bar.update(fourth)
+        deliver("turn/completed", turn("D", "failed"))
+        bar.update(fourth)
+        check(chooser.list.model.getElementAt(0).state == TaskState.ERROR && chooser.list.selectedValue.session === third)
+        chooser.search.postActionEvent()
+        check(workspace.active === third && !chooser.isVisible)
+        count.doClick(0)
+        val escape = chooser.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).get(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0))
+        chooser.actionMap.get(escape).actionPerformed(ActionEvent(chooser, 0, "cancel"))
+        check(!chooser.isVisible && workspace.active === third)
+        count.doClick(0)
+        chooser.search.text = "Changed A"
+        chooser.list.setSize(300, 160)
+        chooser.list.dispatchEvent(MouseEvent(chooser.list, MouseEvent.MOUSE_CLICKED, 1, 0, 4, 4, 1, false, MouseEvent.BUTTON1))
+        check(!chooser.isVisible && workspace.active === first)
+        bar.refreshFonts(bar.font.deriveFont(26f))
+        check(layout(320).single() === tab && tab.state == TaskState.IDLE && !first.unreadCompletion)
+        val title = buttons.first()
+        title.dispatchEvent(MouseEvent(title, MouseEvent.MOUSE_CLICKED, 1, 0, 3, 3, 2, false, MouseEvent.BUTTON1))
+        check(bar.editor.isVisible && bar.editor.text == "Changed A")
+        bar.editor.text = "Canceled"
+        val cancel = bar.editor.inputMap.get(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0))
+        bar.editor.actionMap.get(cancel).actionPerformed(ActionEvent(bar.editor, 0, "cancel"))
+        check(!bar.editor.isVisible && tab.title == "Changed A")
+        deliver("thread/name/updated", json("threadId" to "C", "threadName" to "检查窄窗口下任务切换菜单的中文标题是否完整显示"))
+        bar.update(third)
+        bar.refreshFonts(bar.font.deriveFont(32f))
+        count.doClick(0)
+        chooser.search.text = "窄窗口"
+        chooser.list.setSize(250, 400)
+        val row = chooser.list.getCellBounds(0, 0)
+        check(row.height in 64..360 && chooser.list.selectedValue.session === third)
+        val panel = chooser.components.single() as JPanel
+        panel.components.filterIsInstance<JButton>().single().doClick(0)
+        check(historyOpened && !chooser.isVisible && workspace.active === first)
+        bar.refreshFonts(workbenchFont())
+        val idle = layout(900).single { it.session === fourth }.components.filterIsInstance<JButton>()
+        idle.first().dispatchEvent(MouseEvent(idle.first(), MouseEvent.MOUSE_ENTERED, 1, 0, 3, 3, 0, false))
+        check(idle.last().isVisible && idle.last().isEnabled)
+        idle.first().dispatchEvent(MouseEvent(idle.first(), MouseEvent.MOUSE_CLICKED, 1, 0, 3, 3, 1, false, MouseEvent.BUTTON2))
+        check(fourth !in workspace.sessions && count.text == "3" && workspace.active === first)
+        check(workspace.close(third))
+        refresh()
         val draft = Submission("pending", composeInput("pending", emptyList()), TurnOptions(ChatMode.AGENT, AccessMode.WORKSPACE))
         first.javaClass.getDeclaredMethod("returnToQueue", Collection::class.java).apply { isAccessible = true }
             .invoke(first, listOf(draft))
         check(workspace.preventsUnload && !workspace.close(first) && second.queued.isEmpty())
+        bar.update(first)
+        check(!buttons.last().isEnabled)
         check(workspace.open("A") === first && first.takeQueued(draft.id) === draft)
         check(workspace.close(first) && workspace.active === second && workspace.lastThreadId == "B")
         check(!workspace.close(second) && workspace.sessions.size == 1)
+        refresh()
+        check(!count.isVisible && layout(320).single().session === second)
     } finally {
         workspace.dispose()
     }
-    println("Parallel tasks, tab switching, event isolation, approvals, queue, recent task and close protection passed")
+    println("Parallel tasks, single-row tabs, task picker, search, status, rename, approvals and close protection passed")
 }
 
 private fun checkWorkbenchIdle(scope: CoroutineScope, client: CodexClient) = SwingUtilities.invokeAndWait {

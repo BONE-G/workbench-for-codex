@@ -235,8 +235,6 @@ internal class ChatPanel(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
     private val localizedControls = mutableListOf<() -> Unit>()
     private val status = JBLabel()
-    private val account = JBLabel()
-    private val header = JBLabel().apply { putClientProperty("html.disable", true) }
     private val usage = JBLabel()
     private val cards = Transcript()
     private val transcript = JBScrollPane(cards).apply {
@@ -273,8 +271,6 @@ internal class ChatPanel(
         text = ui("插入本轮")
         toolTipText = ui("插入当前 Codex 轮次 · Ctrl+Enter")
     }
-    private val newChat = localizedButton("新任务", AllIcons.General.Add)
-    private val history = localizedButton("历史", AllIcons.Vcs.History)
     private val modeButton = composerButton()
     private val accessButton = composerButton()
     private val modelButton = composerButton()
@@ -394,21 +390,6 @@ internal class ChatPanel(
     }
 
     init {
-        val more = chatButton(icon = AllIcons.Actions.More).localize { toolTipText = ui("任务操作") }.also { button ->
-            button.addActionListener { chatMenu(button) }
-        }
-        header.useWorkbenchFont(WorkbenchFontStyle.BOLD)
-        val toolbar = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
-            isOpaque = false
-            border = JBUI.Borders.compound(JBUI.Borders.customLine(chatOutline, 0, 0, 1, 0), JBUI.Borders.empty(6, 11, 6, 6))
-            add(JPanel().apply {
-                isOpaque = false
-                layout = BoxLayout(this, BoxLayout.Y_AXIS)
-                add(header)
-                add(account)
-            }, BorderLayout.CENTER)
-            add(row(newChat, history, more), BorderLayout.EAST)
-        }
         val actions = ComposerActions(listOf(attach, addCurrent, fastButton, accessButton), insert, stop, send)
         val options = ComposerActions(listOf(modeButton, modelButton))
         val frame = ChatSurface().apply {
@@ -445,7 +426,6 @@ internal class ChatPanel(
             add(feedback)
             components.filterIsInstance<JComponent>().forEach { it.alignmentX = Component.LEFT_ALIGNMENT }
         }
-        root.add(toolbar, BorderLayout.NORTH)
         root.add(transcript, BorderLayout.CENTER)
         root.add(controls, BorderLayout.SOUTH)
         cards.add(emptyTaskActions)
@@ -461,12 +441,10 @@ internal class ChatPanel(
         composer.transferHandler = MediaTransferHandler(composer.transferHandler, addFiles, addImage)
         frame.transferHandler = MediaTransferHandler(null, addFiles, addImage)
         screenshotAction.registerCustomShortcutSet(CommonShortcuts.getPaste(), composer, this)
-        for (label in listOf(account, status, usage)) {
+        for (label in listOf(status, usage)) {
             label.foreground = UIUtil.getContextHelpForeground()
             label.useWorkbenchFont(WorkbenchFontStyle.SMALL)
         }
-        newChat.addActionListener { tabs.newTask() }
-        history.addActionListener { tabs.showHistory() }
         expandComposer.localize { toolTipText = if (composer.rows == 9) ui("收起输入框") else ui("展开输入框") }
         expandComposer.addActionListener {
             val expanding = composer.rows == 3
@@ -1195,10 +1173,8 @@ internal class ChatPanel(
         }
     }
 
-    private fun chatMenu(anchor: JButton) = menu(anchor,
-        ui("重命名任务…") to {
-            Messages.showInputDialog(project, ui("输入任务名称"), ui("重命名任务"), null, session.title, null)?.let(session::rename)
-        },
+    fun chatMenu(anchor: JButton) = menu(anchor,
+        ui("重命名任务…") to { tabs.taskBar.rename() },
         ui("从此任务建立分支") to session::fork,
         ui("归档任务") to session::archive,
         ui("审阅工作区改动") to { session.review(turnOptions) },
@@ -1232,21 +1208,13 @@ internal class ChatPanel(
     private fun renderControls() {
         if (session.busy || !session.hasThread || !session.canSendToThread || pendingAttachmentImports > 0 ||
             session.composerError != null) composer.dismissSuggestion()
-        val heading = if (session.historyLoading) session.status else session.title
-        if (header.text != heading) {
-            header.text = heading
-            header.toolTipText = heading
-        }
         notice.update(session.historyIssue, session.composerError, session.historyLoading)
         emptyTaskActions.isVisible = !session.hasThread && session.canSendToThread && !session.running
         loginFirst.isVisible = session.workspace.needsLogin && codexProblem == null
-        account.text = session.workspace.accounts
         renderStatus()
         if (session.running && selected && !waitTimer.isRunning) waitTimer.start()
         if (!session.running || !selected) waitTimer.stop()
         usage.text = session.tokenUsage
-        newChat.toolTipText = ui("新任务")
-        history.toolTipText = ui("任务历史")
         updateSendButton()
     }
 
@@ -1261,7 +1229,8 @@ internal class ChatPanel(
         val elapsed = session.elapsedSeconds
         val label = if (session.running && elapsed > 0) "$summary · %d:%02d".format(elapsed / 60, elapsed % 60) else summary
         status.text = label.take(96)
-        status.toolTipText = label
+        val account = session.workspace.accounts
+        status.toolTipText = if (account.isBlank()) label else "$label · $account"
     }
 
     private fun render(languageChanged: Boolean = false) {

@@ -73,6 +73,7 @@ internal class ChatWorkspace(val project: Project, val scope: CoroutineScope) : 
         require(session in sessions)
         if (session !== active) active.view?.onHidden()
         active = session
+        session.unreadCompletion = false
         remember(session)
     }
 
