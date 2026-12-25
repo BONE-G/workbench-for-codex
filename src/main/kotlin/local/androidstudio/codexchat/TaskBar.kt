@@ -17,6 +17,7 @@ import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.event.ActionEvent
+import java.awt.event.HierarchyEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
@@ -39,6 +40,11 @@ internal class TaskBar(
     private val count = composerButton(AllIcons.General.ArrowDown).apply {
         horizontalTextPosition = JButton.LEFT
         border = JBUI.Borders.empty(2, 7)
+        dropdown.addHierarchyListener { event ->
+            if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) {
+                icon = if (dropdown.isShowing) AllIcons.General.ArrowUp else AllIcons.General.ArrowDown
+            }
+        }
         addActionListener {
             if (dropdown.isVisible) dismiss(true) else dropdown.open(tabs.values.toList().asReversed())
         }

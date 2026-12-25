@@ -1,6 +1,7 @@
 package local.androidstudio.codexchat
 
 import com.intellij.icons.AllIcons
+import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
@@ -9,7 +10,11 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import java.awt.BorderLayout
+import java.awt.Color
 import java.awt.Component
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
 import java.awt.event.ActionEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
@@ -25,6 +30,10 @@ import javax.swing.ListSelectionModel
 /** 下拉层留在工作台内，展开时不替换聊天组件，也不请求历史记录。 */
 internal class OpenTasks(select: (TaskTab) -> Unit, dismiss: () -> Unit, history: () -> Unit) : JPanel(null) {
     private var tabs = emptyList<TaskTab>()
+    private val backdrop = JBColor(Color(141, 143, 163, 136), Color(7, 8, 15, 148))
+    private val shadow = Color(0, 0, 0, 16)
+    private val surface = JBColor(0xFFFFFF, 0x2C2B34)
+    private val outline = JBColor(0xADA7C2, 0x756F88)
     val search = JBTextField().apply {
         useWorkbenchFont()
         border = JBUI.Borders.empty(6, 2)
@@ -35,6 +44,9 @@ internal class OpenTasks(select: (TaskTab) -> Unit, dismiss: () -> Unit, history
     private val items = DefaultListModel<TaskTab>()
     val list = object : JBList<TaskTab>(items) {
         override fun getScrollableTracksViewportWidth() = true
+        override fun getPreferredScrollableViewportSize() = preferredSize.apply {
+            if (items.isEmpty) height = getFontMetrics(font).height + JBUI.scale(16)
+        }
 
         override fun setBounds(x: Int, y: Int, width: Int, height: Int) {
             if (width > 0 && width != fixedCellWidth) fixedCellWidth = width
@@ -42,27 +54,28 @@ internal class OpenTasks(select: (TaskTab) -> Unit, dismiss: () -> Unit, history
         }
     }.apply {
         useWorkbenchFont()
-        background = chatSurface
+        background = surface
         isFocusable = false
         selectionMode = ListSelectionModel.SINGLE_SELECTION
         setExpandableItemsEnabled(false)
         cellRenderer = TaskRenderer()
     }
     private val footer = chatButton(icon = AllIcons.Vcs.History).apply {
+        foreground = JBColor(0x59409C, 0xC4B5FD)
         addActionListener { hideList(); history() }
     }
-    private val panel = JPanel(BorderLayout()).apply {
-        background = chatSurface
-        border = JBUI.Borders.customLine(chatOutline, 1)
-        add(JPanel(BorderLayout(JBUI.scale(6), 0)).apply {
-            isOpaque = false
-            border = JBUI.Borders.empty(3, 10, 3, 6)
+    private val panel = JPanel(BorderLayout(0, JBUI.scale(6))).apply {
+        isOpaque = false
+        border = JBUI.Borders.empty(8, 8, 5, 8)
+        add(ChatSurface(chatBackground).apply {
+            layout = BorderLayout(JBUI.scale(6), 0)
+            border = JBUI.Borders.empty(2, 10, 2, 6)
             add(JBLabel(AllIcons.Actions.Search), BorderLayout.WEST)
             add(search, BorderLayout.CENTER)
         }, BorderLayout.NORTH)
         add(JBScrollPane(list, JBScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JBScrollPane.HORIZONTAL_SCROLLBAR_NEVER).apply {
-            border = JBUI.Borders.customLine(chatOutline, 1, 0, 1, 0)
-            viewport.background = chatSurface
+            border = JBUI.Borders.customLine(chatOutline, 0, 0, 1, 0)
+            viewport.background = surface
         }, BorderLayout.CENTER)
         add(footer, BorderLayout.SOUTH)
     }
@@ -130,19 +143,43 @@ internal class OpenTasks(select: (TaskTab) -> Unit, dismiss: () -> Unit, history
         repaint()
     }
 
+    override fun paintComponent(g: Graphics) {
+        // 遮罩和阴影只画在工作台内，任务栏仍可直接切换，收起时不改变聊天组件。
+        val canvas = g.create() as Graphics2D
+        canvas.color = backdrop
+        canvas.fillRect(0, 0, width, height)
+        canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        val arc = JBUI.scale(18)
+        canvas.translate(panel.x, panel.y)
+        val w = panel.width
+        val h = panel.height
+        canvas.color = shadow
+        for (i in 1..5) {
+            val pad = JBUI.scale(i)
+            canvas.fillRoundRect(-pad, JBUI.scale(3) - pad, w + 2 * pad, h + 2 * pad, arc + 2 * pad, arc + 2 * pad)
+        }
+        canvas.color = surface
+        canvas.fillRoundRect(0, 0, w, h, arc, arc)
+        canvas.color = outline
+        canvas.drawRoundRect(0, 0, w - 1, h - 1, arc, arc)
+        canvas.dispose()
+    }
+
     override fun doLayout() {
-        val gap = JBUI.scale(5)
+        val gap = JBUI.scale(10)
         val w = (width - 2 * gap).coerceIn(0, JBUI.scale(520))
-        val available = w - JBUI.scale(44)
+        val contentWidth = w - panel.insets.left - panel.insets.right
+        // 先按本次弹框宽度计算标题换行，避免首次展开或缩放时沿用旧宽度，导致底边跳动。
+        if (panel.width != w && contentWidth > 0) list.fixedCellWidth = contentWidth
+        val available = contentWidth - JBUI.scale(44)
         val hint = ui("搜索已打开的任务")
         val prompt = if (search.getFontMetrics(search.font).stringWidth(hint) <= available) hint else ui("搜索")
         if (search.emptyText.text != prompt) search.emptyText.text = prompt
         val full = ui("查看全部历史任务")
         val text = if (footer.getFontMetrics(footer.font).stringWidth(full) <= available) full else ui("任务历史")
         if (footer.text != text) footer.text = text
-        val h = minOf(height, JBUI.scale(420), maxOf(JBUI.scale(134), list.preferredSize.height +
-            search.parent.preferredSize.height + footer.preferredSize.height + JBUI.scale(6)))
-        panel.setBounds(width - gap - w, 0, w, h)
+        val h = panel.preferredSize.height.coerceIn(JBUI.scale(134), JBUI.scale(420))
+        panel.setBounds(width - gap - w, gap, w, minOf(h, (height - 2 * gap).coerceAtLeast(0)))
     }
 
     private class TaskRenderer : JPanel(BorderLayout(JBUI.scale(8), 0)), ListCellRenderer<TaskTab> {
@@ -156,6 +193,7 @@ internal class OpenTasks(select: (TaskTab) -> Unit, dismiss: () -> Unit, history
         }
         private val status = JBLabel().apply { horizontalTextPosition = JBLabel.LEFT }
         private var stacked = false
+        private var highlighted = false
 
         init {
             border = JBUI.Borders.empty(7, 10)
@@ -164,9 +202,21 @@ internal class OpenTasks(select: (TaskTab) -> Unit, dismiss: () -> Unit, history
             add(status, BorderLayout.EAST)
         }
 
+        override fun paintComponent(g: Graphics) {
+            super.paintComponent(g)
+            if (!highlighted) return
+            val canvas = g.create() as Graphics2D
+            canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            canvas.color = chatSelection
+            val arc = JBUI.scale(12)
+            canvas.fillRoundRect(0, 0, width, height, arc, arc)
+            canvas.dispose()
+        }
+
         override fun getListCellRendererComponent(list: JList<out TaskTab>, value: TaskTab, index: Int,
                                                   selected: Boolean, focus: Boolean): Component {
-            background = if (selected) chatSelection else list.background
+            background = list.background
+            highlighted = selected
             dot.icon = value.state
             status.icon = if (value.active) AllIcons.Actions.Checked else null
             status.font = WorkbenchFontStyle.SMALL.from(list.font)

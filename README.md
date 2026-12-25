@@ -4,7 +4,7 @@ An independent, open-source tool window for running Codex in IntelliJ IDEA, WebS
 
 The plugin uses a local Codex CLI with app-server support. A standalone [Codex CLI](https://github.com/openai/codex) installation (`npm install -g @openai/codex`) works across IDE upgrades. On Windows and macOS the plugin can also use a compatible CLI from the desktop app or the IDE's Codex agent cache. Sign in to your provider, which may charge for model usage. The plugin asks for project permission before connecting. Inline completion is off by default. Read the [privacy notice](PRIVACY.md) before sharing code.
 
-To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.7.8 build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
+To build from source, use PowerShell 7 on Windows and point the command under [复测](#复测) at your Android Studio installation. The 0.7.9 build uses Android Studio 2026.3.1 with its bundled Java runtime and Kotlin 2.4.10 compiler. Pass the IntelliJ IDEA 2024.2 installation directory as `-PlatformHome` to compile against the oldest supported APIs. Tests require Git. With `codex.exe` on PATH, the additional integration checks use Node.js and a local test server. Omit `-Test` for packaging only. Install the ZIP from `build/` via **Settings → Plugins → Install Plugin from Disk**.
 
 When upgrading from 0.7.1 or earlier, restart the IDE once. After that, the IDE can update an idle workbench in place. Finish running tasks and save any drafts before updating. The IDE manages plugin enablement and Backup and Sync.
 
@@ -15,7 +15,7 @@ When upgrading from 0.7.1 or earlier, restart the IDE once. After that, the IDE 
 ## 安装
 
 1. 在 IDE 中打开 **Settings → Plugins**。
-2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.7.8.zip**。
+2. 点击齿轮，选择 **Install Plugin from Disk**，选择 **codex-workbench-0.7.9.zip**。
 3. 如 IDE 提示重启，请重启一次，再打开右侧 **Codex 工作台**。
 
 从 0.7.1 或更早版本升级仍需重启一次。此后，工作台空闲时支持动态升级。插件启用状态和 **Backup and Sync** 均由 IDE 管理。有运行中的任务、待发送的消息、草稿或附件时，工作台会请求暂缓卸载。若 IDE 提示重启，请先完成任务并保存未发送的内容。
@@ -58,7 +58,7 @@ Codex 在对话中提问时，点击选项行或填写自己的答案。答完�
 
 点击 **＋** 新建任务后，可以直接选择修改当前文件、制定计划、解释当前文件或审阅 Git 改动。输入框提示会随任务模式更新。
 
-工作台顶部只显示一行最近使用的任务，紫色下划线标出当前任务。窗口变窄时优先保留当前任务。点击数字可在工作台内搜索本项目已打开的任务，用 ↑ / ↓ 选择，Enter 切换，Esc 收起。点击时钟查看本项目的完整历史。将鼠标停在底部状态文字上可查看账号连接信息。
+工作台顶部只显示一行最近使用的任务，紫色下划线标出当前任务。窗口变窄时优先保留当前任务。点击数字展开任务列表，聊天区会暂时变暗。输入关键词搜索本项目已打开的任务，用 ↑ / ↓ 选择，Enter 切换，按 Esc 或点击列表外的暗区收起。点击时钟查看本项目的完整历史。将鼠标停在底部状态文字上可查看账号连接信息。
 
 蓝点表示正在运行或载入，橙点表示待回答或审批，绿点表示后台已完成但还未查看，红点表示需要处理，紫点表示草稿，灰点表示空闲。数字旁的橙点提醒你有后台任务等待确认。各任务分别保留输入、附件、队列和审批，切走后继续运行。多个任务共用本项目的 Codex 连接和工作目录，建议避免同时修改同一文件。
 

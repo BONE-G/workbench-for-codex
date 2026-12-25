@@ -1590,6 +1590,24 @@ private fun checkTaskSwitching(project: Project, scope: CoroutineScope, client: 
         check(layout(650).single { !it.active }.state == TaskState.DONE)
         count.doClick(0)
         check(chooser.isVisible && chooser.list.model.size == 2 && chooser.list.selectedValue.session === first)
+        chooser.setSize(JBUI.scale(500), JBUI.scale(560))
+        chooser.doLayout()
+        val panel = chooser.components.single() as JPanel
+        check(panel.x > 0 && panel.y > 0 && panel.x + panel.width < chooser.width && panel.y + panel.height < chooser.height)
+        check(chooser.list.fixedCellWidth == panel.width - panel.insets.left - panel.insets.right)
+        // 弹框内的底色要遮住聊天文字，框外保留半透明遮罩和可点击的收起区域。
+        val image = BufferedImage(chooser.width, chooser.height, BufferedImage.TYPE_INT_ARGB)
+        val graphics = image.createGraphics()
+        try {
+            chooser.paint(graphics)
+        } finally {
+            graphics.dispose()
+        }
+        check(image.getRGB(panel.x + panel.width / 2, panel.y + JBUI.scale(4)) ushr 24 == 255)
+        check(image.getRGB(chooser.width / 2, chooser.height - 1) ushr 24 in 1..254)
+        chooser.dispatchEvent(MouseEvent(chooser, MouseEvent.MOUSE_PRESSED, 1, 0, chooser.width / 2, chooser.height - 1, 1, false))
+        check(!chooser.isVisible && workspace.active === first && !historyOpened)
+        count.doClick(0)
         chooser.search.text = "missing"
         chooser.search.postActionEvent()
         check(chooser.isVisible && chooser.list.model.size == 0 && workspace.active === first)
@@ -1650,7 +1668,6 @@ private fun checkTaskSwitching(project: Project, scope: CoroutineScope, client: 
         chooser.list.setSize(250, 400)
         val row = chooser.list.getCellBounds(0, 0)
         check(row.height in 64..360 && chooser.list.selectedValue.session === third)
-        val panel = chooser.components.single() as JPanel
         panel.components.filterIsInstance<JButton>().single().doClick(0)
         check(historyOpened && !chooser.isVisible && workspace.active === first)
         bar.refreshFonts(workbenchFont())
@@ -1675,7 +1692,7 @@ private fun checkTaskSwitching(project: Project, scope: CoroutineScope, client: 
     } finally {
         workspace.dispose()
     }
-    println("Parallel tasks, single-row tabs, task picker, search, status, rename, approvals and close protection passed")
+    println("Parallel tasks, single-row tabs, task picker backdrop and dismissal, search, status, rename, approvals and close protection passed")
 }
 
 private fun checkWorkbenchIdle(scope: CoroutineScope, client: CodexClient) = SwingUtilities.invokeAndWait {
